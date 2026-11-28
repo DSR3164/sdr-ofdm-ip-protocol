@@ -37,4 +37,5 @@ class OFDMTransmitter {
 
     size_t get_num_rb() const;
     size_t get_num_fft() const;
+    size_t get_data_subcarriers() const;
 };

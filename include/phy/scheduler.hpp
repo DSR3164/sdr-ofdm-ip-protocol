@@ -17,7 +17,7 @@ struct SchedulerAllocation {
 
 class Scheduler {
   public:
-    explicit Scheduler(size_t n_rbs);
+    explicit Scheduler(size_t n_rbs, size_t data_subcarriers);
 
     bool add_user(uint16_t rnti);
     bool remove_user(uint16_t rnti);
@@ -30,12 +30,13 @@ class Scheduler {
 
     std::vector<Allocation> scheduler_output(ResourceGrid &grid, SharedData &data);
 
-    size_t estimate_payload(std::vector<uint8_t> &payload);
+    size_t estimate_payload(const std::vector<uint8_t> &payload);
 
     size_t user_count() const;
   private:
     size_t n_rbs_;
     size_t num_pending_frames_;
+    size_t data_subcarriers_;
 
     std::vector<uint16_t> rntis_;
     std::vector<SchedulerAllocation> scheduler_allocation_;

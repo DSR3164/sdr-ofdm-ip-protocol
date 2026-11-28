@@ -28,7 +28,8 @@ int run_dsp_tx(SharedData &data)
     // Scheduler input data
     size_t num_rb = tx.get_num_rb();
     size_t num_fft = tx.get_num_fft();
-    Scheduler scheduler(num_rb);
+    size_t num_data = tx.get_data_subcarriers();
+    Scheduler scheduler(num_rb, num_data);
     ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
 
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))

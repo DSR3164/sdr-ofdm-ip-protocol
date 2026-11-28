@@ -11,8 +11,9 @@
 #include <stdexcept>
 #include <vector>
 
-Scheduler::Scheduler(size_t n_rbs)
-    : n_rbs_(n_rbs)
+Scheduler::Scheduler(size_t n_rbs, size_t data_subcarriers)
+    : n_rbs_(n_rbs),
+      data_subcarriers_(data_subcarriers)
 {
     if (n_rbs == 0)
     {
@@ -204,7 +205,7 @@ std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedDa
     return allocation_map_;
 }
 
-size_t Scheduler::estimate_payload(std::vector<uint8_t> &payload)
+size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload)
 {
     size_t needed_bits = payload.size();
     size_t rb_size = 12 * 10 * 6; // QAM64(6), 12 subcarriers, 10 OFDM symbols

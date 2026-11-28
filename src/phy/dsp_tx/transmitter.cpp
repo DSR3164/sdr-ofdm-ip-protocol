@@ -109,3 +109,8 @@ size_t OFDMTransmitter::get_num_fft() const
 {
     return grid_.n;
 }
+
+size_t OFDMTransmitter::get_data_subcarriers() const
+{
+    return grid_.data.size();
+}
