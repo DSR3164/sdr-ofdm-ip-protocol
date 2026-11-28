@@ -147,10 +147,10 @@ enum class DLChannel : uint8_t
 
 struct Allocation {
     uint16_t rnti = 0;
-    uint8_t rb_start = 0;
-    uint8_t rb_numbers = 0;
-    uint8_t sym_start = 0;
-    uint8_t sym_numbers = 0;
+    size_t rb_start = 0;
+    size_t rb_count = 0;
+    size_t sym_start = 0;
+    size_t sym_count = 0;
     Modulation mod = M::BPSK;
     DLChannel channel = DLChannel::DATA;
 
