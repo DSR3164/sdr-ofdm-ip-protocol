@@ -6,10 +6,10 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$PROJECT_ROOT/build}"
 SOIP_BIN="$BUILD_DIR/soip"
 
-DURATION="${TEST_DURATION:-5}"
-TARGET_BITRATE="${TEST_BITRATE:-12M}"
+DURATION="${TEST_DURATION:-10}"
+TARGET_BITRATE="${TEST_BITRATE:-20M}"
 MODULATION="${MODULATION:-QAM64}"
-ARGS=""
+ARGS="--log-dsp debug --log-tun debug"
 MIN_SPEED_MBPS="${MIN_SPEED_MBPS:-9.5}"
 MAX_PACKET_LOSS="${MAX_PACKET_LOSS:-45.0}"
 MAX_PHYSICAL_MBPS="${MAX_PHYSICAL_MBPS:-12.0}"
@@ -75,11 +75,11 @@ for ns in ns0 ns1; do
 done
 
 echo_msg "=== 2. Запуск Node A (ns0) и Node B (ns1) с модуляцией ${MODULATION} ==="
-$SUDO setsid ip netns exec ns0 stdbuf -o0 -e0 "$SOIP_BIN" -n A -m "$MODULATION" "$ARGS"< /dev/null > "$LOG_A" 2>&1 &
+$SUDO setsid ip netns exec ns0 stdbuf -o0 -e0 "$SOIP_BIN" -n A -m "$MODULATION" $ARGS< /dev/null > "$LOG_A" 2>&1 &
 PID_A=$!
 sleep 3
 
-$SUDO setsid ip netns exec ns1 stdbuf -o0 -e0 "$SOIP_BIN" -n B -m "$MODULATION" "$ARGS"< /dev/null > "$LOG_B" 2>&1 &
+$SUDO setsid ip netns exec ns1 stdbuf -o0 -e0 "$SOIP_BIN" -n B -m "$MODULATION" $ARGS< /dev/null > "$LOG_B" 2>&1 &
 PID_B=$!
 
 echo_msg "Узлы запущены (PID A: $PID_A, PID B: $PID_B). Ожидание синхронизации линка..."
