@@ -1,5 +1,7 @@
 #include "bridges.hpp"
 
+#include <span>
+
 extern float lat;
 
 std::atomic_bool quit{ false };
@@ -107,6 +109,7 @@ int run_dsp_gui_bridge(SharedData &data, socketData &socket)
     bool init = false;
     std::vector<std::complex<float>> raw;
     std::vector<double> corr;
+    std::vector<DLChannel> grid_;
     std::vector<std::complex<float>> symbols;
     size_t last_sent = 0;
 
@@ -140,8 +143,10 @@ int run_dsp_gui_bridge(SharedData &data, socketData &socket)
             server.send_frame(MsgType::CPCorr, corr);
         else if ((last_sent == 3) && data.zc.read(corr) == 0)
             server.send_frame(MsgType::ZCCorr, corr);
+        else if ((last_sent == 4) && data.grid.read(grid_) == 0)
+            server.send_frame(MsgType::Grid, grid_);
 
-        last_sent = (last_sent + 1) % 4;
+        last_sent = (last_sent + 1) % 5;
     }
 
     return 0;
@@ -388,6 +393,16 @@ int run_dsp_bridge(Buffers &bufs, socketData &socket)
                 if (!temp.empty())
                     std::memcpy(doub.data(), temp.data(), temp.size() * sizeof(std::complex<float>));
                 bufs.zc.write(doub);
+            }
+            else if (h.type == MsgType::Grid)
+            {
+                auto &dst = bufs.grid.get_write_buffer();
+                size_t bytes = temp.size() * sizeof(std::complex<float>);
+                size_t count = bytes / sizeof(DLChannel);
+                dst.resize(count);
+                if (count > 0)
+                    std::memcpy(dst.data(), temp.data(), count * sizeof(DLChannel));
+                bufs.grid.swap();
             }
         }
     }

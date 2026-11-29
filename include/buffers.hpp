@@ -10,6 +10,7 @@ struct Buffers {
     DoubleBuffer<uint8_t> stats;
     DoubleBuffer<uint8_t> ip;
     DoubleBuffer<std::string> socket;
+    DoubleBuffer<DLChannel> grid;
 
     Buffers(int size1 = 3840, int size2 = 3840)
         : sdr_raw(size1),

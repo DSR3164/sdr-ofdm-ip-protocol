@@ -18,6 +18,11 @@ template <typename T>
 struct is_complex<std::complex<T>> : std::true_type {
 };
 
+struct GridMapView {
+    float cell_w = 4.0f;
+    float cell_h = 18.0f;
+};
+
 struct WaterfallData {
     int fft_size;
     int history_rows;
@@ -143,6 +148,7 @@ class App {
         }
     };
   private:
+    GridMapView view;
     SDL_Window *window;
     SDL_GLContext gl_context;
     bool control_menu_was_open = false;
