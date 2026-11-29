@@ -25,7 +25,7 @@ class Grid {
 
     [[nodiscard]] size_t n_fft() const noexcept { return n_fft_; }
     [[nodiscard]] size_t cp_len() const noexcept { return cp_len_; }
-    [[nodiscard]] size_t zc_len() const noexcept { return 62; }
+    [[nodiscard]] size_t zc_len() const noexcept { return 63; }
     [[nodiscard]] size_t pilot_spacing() const noexcept { return pilot_spacing_; }
     [[nodiscard]] size_t symbol_length() const noexcept { return n_fft_ + cp_len_; }
     [[nodiscard]] size_t active_count() const noexcept { return num_subcarriers_; }

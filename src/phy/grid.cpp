@@ -364,12 +364,12 @@ std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid, FFTWPl
 {
     const size_t length = grid.zc_len();
     const size_t half = length / 2;
-    const size_t zc_seq_len = length + 1;
+    const size_t zc_seq_len = length;
     size_t root = 25;
     while (std::gcd(zc_seq_len, root) != 1)
         ++root;
 
-    const auto zc = generate_zc(length + 1, root);
+    const auto zc = generate_zc(length, root);
     ifft.clear();
 
     for (size_t i = 0; i < half; ++i)
@@ -385,7 +385,7 @@ std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid, FFTWPl
     }
 
     fftwf_execute(ifft.plan);
-    auto output = scaled_ifft_output(ifft, length);
+    auto output = scaled_ifft_output(ifft, length - 1);
     for (auto &sample : output)
         sample = { static_cast<float>(clip(sample.real())), static_cast<float>(clip(sample.imag())) };
     return output;
