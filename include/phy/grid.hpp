@@ -11,8 +11,8 @@
 #include <vector>
 
 struct RB {
-    size_t rb;
-    size_t re;
+    size_t rb; // index RB
+    size_t re; // available RE
 };
 
 class Grid {
