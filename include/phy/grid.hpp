@@ -150,5 +150,3 @@ class Grid {
     void build_tables_();
     void build_carrier_tables_();
 };
-
-void print_grid_map(const Grid &grid);
