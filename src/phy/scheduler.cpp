@@ -103,7 +103,7 @@ bool Scheduler::get_pending_frames(SharedData &data)
     return true;
 }
 
-size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data)
+size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol)
 {
     scheduler_allocation_.clear();
 
@@ -122,7 +122,7 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data)
     {
         for (size_t i = 0; i < pending_frames_.size(); ++i)
         {
-            size_t needed_rb = estimate_payload(pending_frames_[i].payload);
+            size_t needed_rb = estimate_payload(pending_frames_[i].payload, available_rb_re_per_symbol, last_rb);
             if (needed_rb == 0)
                 continue;
 
@@ -155,7 +155,7 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data)
             remaining_frames.reserve(deferred_frames_.size());
             for (size_t i = 0; i < deferred_frames_.size(); ++i)
             {
-                size_t needed_rb = estimate_payload(deferred_frames_[i].payload);
+                size_t needed_rb = estimate_payload(deferred_frames_[i].payload, available_rb_re_per_symbol, last_rb);
                 if (needed_rb == 0)
                     continue;
 
@@ -184,10 +184,10 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data)
     return last_rb;
 }
 
-std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedData &data)
+std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol)
 {
     allocation_map_.clear();
-    size_t rb_allocated = sequential_scheduling(grid, data);
+    size_t rb_allocated = sequential_scheduling(grid, data, available_rb_re_per_symbol);
     for (const auto &scheduler_allocation : scheduler_allocation_)
     {
         Allocation allocation{
@@ -205,17 +205,37 @@ std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedDa
     return allocation_map_;
 }
 
-size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload)
+size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const std::vector<std::vector<RB>> &available_rb_re_per_symbol, const size_t last_rb)
 {
+    if (available_rb_re_per_symbol.empty())
+        return 0;
+
+    if (last_rb >= n_rbs_)
+        return 0;
+
     size_t needed_bits = payload.size();
-    size_t rb_size = 12 * 10 * 6; // QAM64(6), 12 subcarriers, 10 OFDM symbols
-    size_t needed_rb_num = (needed_bits + rb_size - 1) / rb_size;
-    if (needed_rb_num > n_rbs_)
+    size_t start_rb = last_rb;
+    size_t needed_rb_num = 0;
+
+    while (true)
     {
-        logs::scheduler.warn("Frame payload need {} RB, when {} is maximum", needed_rb_num, n_rbs_);
-        needed_rb_num = 0;
+        if (start_rb >= n_rbs_)
+        {
+            logs::scheduler.warn("Frame payload need {} RB, when {} left", needed_rb_num, n_rbs_ - last_rb);
+            return 0;
+        }
+
+        size_t rb_capacity_bits = 0;
+        for (const auto &ofdm_symbol : available_rb_re_per_symbol)
+            rb_capacity_bits += ofdm_symbol[start_rb].re * 6; // QAM64(6 bits per RE)
+
+        needed_rb_num++;
+
+        if (needed_bits <= rb_capacity_bits)
+            return needed_rb_num;
+
+        start_rb++;
     }
-    return needed_rb_num;
 }
 
 size_t Scheduler::user_count() const

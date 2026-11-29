@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "phy/grid.hpp"
 #include "phy/resource_grid.hpp"
 #include "ip/scheduled_frame.hpp"
 
@@ -26,11 +27,11 @@ class Scheduler {
 
     bool get_pending_frames(SharedData &data);
 
-    size_t sequential_scheduling(ResourceGrid &grid, SharedData &data);
+    size_t sequential_scheduling(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol);
 
-    std::vector<Allocation> scheduler_output(ResourceGrid &grid, SharedData &data);
+    std::vector<Allocation> scheduler_output(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol);
 
-    size_t estimate_payload(const std::vector<uint8_t> &payload);
+    size_t estimate_payload(const std::vector<uint8_t> &payload, const std::vector<std::vector<RB>> &available_rb_re_per_symbol, const size_t last_rb);
 
     size_t user_count() const;
   private:

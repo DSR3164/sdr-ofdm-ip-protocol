@@ -27,7 +27,7 @@ int run_dsp_tx(SharedData &data)
     size_t num_rb = grid.num_rbs();
     size_t num_fft = grid.n_fft();
     size_t num_data = grid.data_subcarriers().size();
-    auto get_available_data_re = grid.get_available_data_re();
+    auto available_rb_re_per_symbol = grid.available_rb_re_per_symbol();
     Scheduler scheduler(num_rb, num_data);
     ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
 
@@ -37,8 +37,9 @@ int run_dsp_tx(SharedData &data)
     while (!data.stop.load())
     {
         // Выход с планировщика
-        // allocation_map = scheduler.scheduler_output(resource_grid, data);
-        // data.l2_l1.read(allocation_map, false);
+        allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
+        data.l2_l1.read(allocation_map, false);
+
         data.ip_phy.read(bits, true);
         logs::dsp.trace("Get {} bits | {} bytes from [MAC]", bits.size(), bits.size() / 8);
 
