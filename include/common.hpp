@@ -137,12 +137,13 @@ struct DSP {
 
 enum class DLChannel : uint8_t
 {
-    EMPTY = 0,
-    GUARD,
+    EMPTY_DATA = 0,
+    EMPTY_CTRL,
     PILOT,
-    SS,
+    GUARD,
+    DATA,
     CTRL,
-    DATA
+    SS
 };
 
 struct Allocation {
@@ -361,6 +362,7 @@ struct SharedData {
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;
+    DoubleBuffer<DLChannel> grid;
     DoubleBuffer<double> corr;
     DoubleBuffer<double> zc;
     DoubleBuffer<uint8_t> ip_sockets_bytes;

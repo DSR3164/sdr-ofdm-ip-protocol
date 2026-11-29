@@ -38,6 +38,7 @@ enum class MsgType : uint32_t
     Status,
     Error,
     Vector,
+    Grid,
     pid,
     Stats,
     Control,

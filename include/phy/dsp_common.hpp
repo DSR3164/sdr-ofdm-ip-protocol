@@ -2,8 +2,6 @@
 
 #include "common.hpp"
 #include "logger.hpp"
-#include "ip/fec_codec.hpp"
-#include "ip/utils.hpp"
 
 #include <algorithm>
 #include <complex>
@@ -13,8 +11,6 @@
 #include <limits>
 #include <mutex>
 #include <numbers>
-#include <numeric>
-#include <span>
 #include <vector>
 
 constexpr auto pi = std::numbers::pi_v<float>;
@@ -23,6 +19,8 @@ constexpr auto tau = std::numbers::pi_v<float> * 2.0f;
 constexpr size_t header_raw_bits = 32;
 constexpr size_t max_data_symbols = 15;
 constexpr size_t max_payload_bits = std::numeric_limits<uint16_t>::max();
+
+class Grid;
 
 [[nodiscard]] constexpr size_t get_bits_per_symbol(Modulation mod) noexcept
 {
@@ -78,7 +76,14 @@ struct FFTWPlan {
     fftwf_complex *out = nullptr;
     fftwf_plan plan = nullptr;
 
-    FFTWPlan(int size, bool direction = true);
+    enum class Direction : bool
+    {
+        Inverse = false,
+        Forward = true
+    };
+    using enum Direction;
+
+    FFTWPlan(int size, Direction direction = Forward);
     ~FFTWPlan();
 
     FFTWPlan(const FFTWPlan &) = delete;
@@ -89,21 +94,157 @@ struct FFTWPlan {
     void clear();
 };
 
-struct CarrierGrid {
-    size_t n;
-    size_t cp;
-    size_t spacing;
-    size_t num_rbs;
-    std::vector<size_t> pilots;
-    std::vector<size_t> data;
-    std::vector<bool> is_guard;
+inline uint8_t encode_sliv(size_t sym_start, size_t sym_count)
+{
+    constexpr size_t N = 13;
+    size_t s = sym_start - 1;
+    size_t l = sym_count;
 
-    explicit CarrierGrid(const DSP::OFDMConfig &config);
+    if ((l - 1) <= (N / 2))
+        return static_cast<uint8_t>(N * (l - 1) + s);
+    else
+        return static_cast<uint8_t>(N * (N - l + 1) + (N - 1 - s));
+}
 
-    size_t symbol_length() const { return n + cp; }
-    size_t active_count() const { return num_rbs * 12; }
-    size_t right_zone_end() const { return num_rbs * 6; }
-    size_t left_zone_start() const { return n - (num_rbs * 6); }
+inline std::pair<size_t, size_t> decode_sliv(uint8_t sliv)
+{
+    constexpr size_t N = 13;
+    size_t l_minus_1 = sliv / N;
+    size_t s = sliv % N;
+
+    if (s + l_minus_1 < N)
+        return { s + 1, l_minus_1 + 1 };
+    else
+        return { (N - 1 - s) + 1, N - l_minus_1 + 1 };
+}
+
+inline uint16_t encode_riv(size_t total_rbs, size_t rb_start, size_t rb_count)
+{
+    assert(rb_count >= 1 && rb_start + rb_count <= total_rbs);
+
+    if ((rb_count - 1) <= (total_rbs / 2))
+        return static_cast<uint16_t>(total_rbs * (rb_count - 1) + rb_start);
+    else
+        return static_cast<uint16_t>(total_rbs * (total_rbs - rb_count + 1) + (total_rbs - 1 - rb_start));
+}
+
+inline std::pair<size_t, size_t> decode_riv(size_t num_rbs, uint16_t riv)
+{
+    size_t l_minus_1 = riv / num_rbs;
+    size_t s = riv % num_rbs;
+
+    if (s + l_minus_1 < num_rbs)
+        return { s, l_minus_1 + 1 };
+    else
+    {
+        size_t rb_start = num_rbs - 1 - s;
+        size_t rb_count = num_rbs - l_minus_1 + 1;
+        return { rb_start, rb_count };
+    }
+}
+
+enum class AllocStatus : uint8_t
+{
+    OK = 0,
+    OUT_OF_BOUNDS_RB,
+    OUT_OF_BOUNDS_SYM,
+    COLLISION_WITH_CTRL,
+    OVERLAP_DETECTED,
+    PAYLOAD_SIZE_MISMATCH
+};
+
+inline const std::string status_to_string(AllocStatus status)
+{
+    switch (status)
+    {
+    case AllocStatus::OK:
+        return "OK";
+    case AllocStatus::OUT_OF_BOUNDS_RB:
+        return "OUT_OF_BOUNDS_RB";
+    case AllocStatus::OUT_OF_BOUNDS_SYM:
+        return "OUT_OF_BOUNDS_SYM";
+    case AllocStatus::COLLISION_WITH_CTRL:
+        return "COLLISION_WITH_CTRL";
+    case AllocStatus::OVERLAP_DETECTED:
+        return "OVERLAP_DETECTED";
+    case AllocStatus::PAYLOAD_SIZE_MISMATCH:
+        return "PAYLOAD_SIZE_MISMATCH";
+    default:
+        return "ERROR";
+    }
+}
+
+struct DCI {
+    uint16_t rnti;
+    uint16_t riv;
+    uint8_t sliv;
+    Modulation mod;
+    // TODO: uint8_t mcs;
+    // TODO: uint8_t harq_id;
+    // TODO: uint8_t ndi;
+};
+
+struct SlotTxPlan {
+    size_t slot_idx = 0;
+    std::vector<Allocation> entries;
+
+    void clear() { entries.clear(); }
+
+    void add(Allocation &&alloc)
+    {
+        entries.push_back(std::move(alloc));
+    }
+};
+
+class BitPacker {
+  public:
+    std::vector<uint8_t> bits;
+
+    explicit BitPacker(size_t reserve_bits = 0)
+    {
+        if (reserve_bits > 0)
+            bits.reserve(reserve_bits);
+    }
+
+    inline void push_bit(bool bit)
+    {
+        bits.push_back(bit ? 1U : 0U);
+    }
+
+    inline void push_bits(uint32_t val, size_t num_bits, uint32_t offset = 0)
+    {
+        uint32_t adjusted = val - offset;
+        for (int i = static_cast<int>(num_bits) - 1; i >= 0; --i)
+            bits.push_back((adjusted >> i) & 1U);
+    }
+
+    inline void reset()
+    {
+        bits.clear();
+    }
+};
+
+class BitUnpacker {
+    const std::vector<uint8_t> &bits;
+    size_t pos = 0;
+  public:
+    explicit BitUnpacker(const std::vector<uint8_t> &b)
+        : bits(b)
+    {
+    }
+
+    inline bool read_bit()
+    {
+        return (pos < bits.size()) ? (bits[pos++] & 1U) : false;
+    }
+
+    inline uint32_t read_bits(size_t num_bits, uint32_t offset = 0)
+    {
+        uint32_t val = 0;
+        for (size_t i = 0; i < num_bits && pos < bits.size(); ++i)
+            val = (val << 1) | (bits[pos++] & 1U);
+        return val + offset;
+    }
 };
 
 void scramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
@@ -112,12 +253,19 @@ void descramble_llr(std::vector<float> &llr_values, uint8_t seed = 0x5B);
 
 struct DSPFrameHeader {
     Modulation modulation = Modulation::QAM64;
-    uint8_t ofdm_symbols_count = 0; // Default ofdm symbols count
-    uint16_t bits_count = 0;        // Max bits per frame
+    uint8_t ofdm_symbols_count = 0;
+    uint16_t bits_count = 0;
+
+    DSPFrameHeader(M modulation = M::BPSK, uint8_t ofmd_symbols_count = 0, uint16_t bits_count = 0)
+        : modulation(modulation),
+          ofdm_symbols_count(ofmd_symbols_count),
+          bits_count(bits_count)
+    {
+    }
 };
 
 std::vector<uint8_t> packFrameHeader(const DSPFrameHeader &header);
-bool unpackFrameHeader(const std::vector<uint8_t> &bits, const CarrierGrid &grid, DSPFrameHeader &header);
+bool unpackFrameHeader(const std::vector<uint8_t> &bits, const size_t data_re, DSPFrameHeader &header);
 
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data);
 size_t encoded_header_length();
@@ -125,5 +273,5 @@ bool decode(std::vector<float> &llr, size_t encoded_size, std::vector<uint8_t> &
 
 std::vector<std::complex<float>> generate_zc(int L, int q);
 std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count);
-std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const CarrierGrid &grid, FFTWPlan &ifft);
-std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const CarrierGrid &grid);
+std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid, FFTWPlan &ifft);
+std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid);
