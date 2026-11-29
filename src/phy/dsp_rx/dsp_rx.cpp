@@ -15,8 +15,6 @@
 
 int run_dsp_rx(SharedData &data)
 {
-    pin_to_core();
-
     logs::dsp.info("[{}] Starting", fmt::format(fmt::fg(fmt::color::cyan), "RX"));
     auto &dsp = data.dsp;
     dsp.sample_rate = data.sdr.get_sample_rate();
@@ -25,8 +23,8 @@ int run_dsp_rx(SharedData &data)
     DSP::OFDMConfig rx_config;
     rx_config.mod = Modulation::QPSK;
 
-    CarrierGrid grid(dsp.ofdm_cfg);
-    FFTWPlan fft(dsp.ofdm_cfg.n_subcarriers, true);
+    Grid grid(dsp.ofdm_cfg);
+    FFTWPlan fft(dsp.ofdm_cfg.n_subcarriers, FFTWPlan::Forward);
 
     std::chrono::steady_clock::time_point start;
     std::chrono::steady_clock::time_point end;
@@ -35,10 +33,11 @@ int run_dsp_rx(SharedData &data)
 
     std::chrono::nanoseconds duration{};
 
-    const int N = dsp.ofdm_cfg.n_subcarriers;
-    const int CP = dsp.ofdm_cfg.n_cp;
+    const int N = grid.n_fft();
+    const int CP = grid.cp_len();
     const int boundary = buff_size + CP;
 
+    float zc_energy = 0.0f;
     std::vector<int16_t> temp_a(buff_size * 2, 0);
     std::vector<int16_t> temp_b(buff_size * 2, 0);
 
@@ -46,6 +45,7 @@ int run_dsp_rx(SharedData &data)
     std::vector<std::complex<float>> raw_b(buff_size);
     std::vector<std::complex<float>> header_symbols_raw(N);
     std::vector<std::complex<float>> header_symbols_equalized(N);
+    std::vector<double> corr(buff_size * 2, 1);
     std::vector<uint8_t> header_bits;
 
     std::vector<std::complex<float>> for_processing;
@@ -62,7 +62,11 @@ int run_dsp_rx(SharedData &data)
 
     std::vector<std::complex<float>> channel_est;
 
-    ZCCorrFFT zc_corr_fft(buff_size * 2, zadoff_chu);
+    const float *zptr = reinterpret_cast<const float *>(zadoff_chu.data());
+    for (size_t n = 0; n < zadoff_chu.size() * 2; ++n)
+        zc_energy += zptr[n] * zptr[n];
+
+    ZCCorrFFT zc_corr_fft(buff_size * 2, zadoff_chu, grid.n_fft(), grid.zc_len() / 2);
 
     auto convert = [](const std::vector<int16_t> &src, std::vector<std::complex<float>> &dst)
     {
@@ -90,11 +94,13 @@ int run_dsp_rx(SharedData &data)
         start = std::chrono::steady_clock::now();
         std::atomic_signal_fence(std::memory_order_seq_cst);
 
+        auto cp_idx = ofdm_cp_corr(for_processing, N, CP, corr);
+        auto coarse = coarse_cfo(for_processing, cp_idx, N, CP, data.sdr.get_sample_rate());
         int zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
 
         data.snap.cp_found = false;
         data.snap.zc_found = (zc_idx > 0);
-        data.snap.cp_pos = -1;
+        data.snap.cp_pos = cp_idx;
         data.snap.zc_pos = zc_idx;
 
         const size_t zc_end = zc_idx + zc_len;
@@ -138,11 +144,11 @@ int run_dsp_rx(SharedData &data)
         for (size_t i = 0; i < static_cast<size_t>(N); ++i)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
-        ofdm_equalize(header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
+        ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
         demodulate(Modulation::QPSK, header_symbols_equalized, header_bits, llr);
 
         decode(llr, encoded_header_length(), header_bits);
-        unpackFrameHeader(header_bits, grid, header);
+        unpackFrameHeader(header_bits, grid.data_subcarriers().size(), header);
 
         rx_config.mod = header.modulation;
         data_count = header.bits_count;
@@ -153,7 +159,7 @@ int run_dsp_rx(SharedData &data)
 
         equalized.clear();
 
-        for (size_t s = 0; s < header.ofdm_symbols_count; ++s)
+        for (size_t symbol = 1; symbol < header.ofdm_symbols_count + 1; ++symbol)
         {
             if (static_cast<int>(for_processing.size()) - next < N + CP)
                 break;
@@ -172,7 +178,7 @@ int run_dsp_rx(SharedData &data)
                 current_symbol[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
             std::vector<std::complex<float>> current_equalized;
-            ofdm_equalize(current_symbol, current_equalized, grid, rx_config.mod, channel_est);
+            ofdm_equalize(symbol, current_symbol, current_equalized, grid, rx_config.mod, channel_est);
 
             equalized.insert(equalized.end(), current_equalized.begin(), current_equalized.end());
 
@@ -183,6 +189,11 @@ int run_dsp_rx(SharedData &data)
             equalized.resize(symbols_count);
 
         data.dsp_sockets_symbols.write(equalized);
+        if (cp_idx >= 0)
+            data.corr.write(corr);
+        if (zc_idx >= 0)
+            data.zc.write(zc_corr_fft.metrics_);
+
         demodulate(rx_config.mod, equalized, bits, llr);
         descramble_llr(llr);
 

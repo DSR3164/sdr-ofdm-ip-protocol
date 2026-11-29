@@ -14,21 +14,20 @@
 
 int run_dsp_tx(SharedData &data)
 {
-    pin_to_core();
-
     logs::dsp.info("[{}] Starting", fmt::format(fmt::fg(fmt::color::cyan), "TX"));
     std::vector<uint8_t> bits;
     std::vector<Allocation> allocation_map;
     std::vector<int16_t> buffer;
 
-    uint64_t tx_dsp_counter = 0;
-
-    OFDMTransmitter tx(data.dsp.ofdm_cfg);
+    Grid grid(data.dsp.ofdm_cfg);
+    FFTWPlan plan(grid.n_fft(), FFTWPlan::Inverse);
+    const auto zc = ofdm_zadoff_chu_symbol(grid, plan);
 
     // Scheduler input data
-    size_t num_rb = tx.get_num_rb();
-    size_t num_fft = tx.get_num_fft();
-    size_t num_data = tx.get_data_subcarriers();
+    size_t num_rb = grid.num_rbs();
+    size_t num_fft = grid.n_fft();
+    size_t num_data = grid.data_subcarriers().size();
+    auto get_available_data_re = grid.get_available_data_re();
     Scheduler scheduler(num_rb, num_data);
     ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
 
@@ -43,11 +42,12 @@ int run_dsp_tx(SharedData &data)
         data.ip_phy.read(bits, true);
         logs::dsp.trace("Get {} bits | {} bytes from [MAC]", bits.size(), bits.size() / 8);
 
-        tx.ofdm(bits, data.dsp.ofdm_cfg.mod, buffer);
+        build_frame(grid, plan, zc, bits, data.dsp.ofdm_cfg.mod, buffer);
 
-        ++tx_dsp_counter;
         logs::dsp.trace("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
         data.sdr_dsp_tx.write(buffer);
+        data.grid.write(grid.get_map());
+        grid.reset();
     }
 
     return 0;

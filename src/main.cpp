@@ -39,6 +39,16 @@ int main(int argc, char *argv[])
     stop_ptr = &data.stop;
     data_ptr = &data;
 
+    if (cfg->show_info)
+    {
+        print_channel_info(*cfg, data);
+        if (stop_ptr)
+            stop_ptr->store(true);
+        if (data_ptr)
+            data_ptr->stop_all_buffers();
+        return 0;
+    }
+
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 

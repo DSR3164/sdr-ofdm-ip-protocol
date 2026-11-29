@@ -1,9 +1,17 @@
 #include "cli.hpp"
 #include "logger.hpp"
+#include "phy/dsp_common.hpp"
+#include "phy/grid.hpp"
+#include "ip/ip_layer.hpp"
 #include "config.hpp"
 
+#include <cmath>
+#include <cstdlib>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <unistd.h>
 
 static Modulation stringToModulation(const std::string &str)
 {
@@ -15,6 +23,8 @@ static Modulation stringToModulation(const std::string &str)
         return Modulation::QAM16;
     if (str == "QAM64")
         return Modulation::QAM64;
+    if (str == "QAM256")
+        return Modulation::QAM256;
     logs::dsp.error("Unknown modulation: " + str);
     return Modulation::BPSK;
 }
@@ -49,6 +59,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("log-dsp", "Log level for DSP", cxxopts::value<std::string>())
     ("log-main", "Log level for MAIN", cxxopts::value<std::string>())
     ("log-socket", "Log level for SOCKET", cxxopts::value<std::string>())
+    ("info", "Print calculated PHY/IP channel parameters and exit")
     ("h,help", "Print usage");
     // clang-format on
 
@@ -144,6 +155,9 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("ip") && !result.count("n"))
         cfg.ip = result["ip"].as<std::string>();
 
+    if (result.count("info"))
+        cfg.show_info = true;
+
     return cfg;
 }
 
@@ -187,4 +201,93 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
 
     if (cfg.ip)
         data.ip_addr = *cfg.ip;
+}
+
+void print_channel_info(const CliConfig &cfg, const SharedData &data)
+{
+    const auto &ofdm_cfg = data.dsp.ofdm_cfg;
+    Grid grid(ofdm_cfg);
+
+    const size_t n_fft = grid.n_fft();
+    const size_t cp_len = grid.cp_len();
+    const size_t num_rbs = grid.num_rbs();
+    const size_t active_sc = grid.active_count();
+    const size_t data_subs = grid.data_subcarriers().size();
+    const size_t pilot_subs = grid.pilots().size();
+    const size_t guard_sc = n_fft - active_sc;
+
+    const size_t bps = get_bits_per_symbol(cfg.modulation);
+    const float sample_rate = data.dsp.sample_rate;
+    const float subcarrier_spacing_khz = (sample_rate / static_cast<float>(n_fft)) / 1000.0f;
+    const float occupied_bw_mhz = (static_cast<float>(active_sc) * subcarrier_spacing_khz) / 1000.0f;
+
+    const size_t symbol_samples = n_fft + cp_len;
+    const double symbol_duration_us = (static_cast<double>(symbol_samples) / sample_rate) * 1e6;
+
+    constexpr size_t zc_symbols = 1;
+    const size_t num_ofdm_symbols = grid.num_data_symbols();
+    const size_t hdr_coded_bits = encoded_header_length();
+    const size_t header_symbols = 1;
+    const size_t total_frame_symbols = grid.num_symbols();
+    const double frame_duration_us = total_frame_symbols * symbol_duration_us;
+    const double frames_per_sec = 1e6 / frame_duration_us;
+
+    constexpr int n_code = 2;
+    const size_t bits_per_frame = data_subs * bps * num_ofdm_symbols;
+    const size_t raw_payload_bits = (bits_per_frame * data.punct_cfg.period) / (n_code * data.punct_cfg.kept);
+    const size_t raw_payload_bytes = raw_payload_bits / 8;
+
+    constexpr size_t overhead_bytes = sizeof(FrameHeader) + 2; // FrameHeader + CRC16
+    const size_t mtu = grid.calculate_tun_mtu(cfg.modulation, data.punct_cfg, overhead_bytes);
+
+    const double raw_phy_bitrate_mbps = (static_cast<double>(bits_per_frame) * frames_per_sec) / 1e6;
+    const double fec_phy_bitrate_mbps = (static_cast<double>(raw_payload_bits) * frames_per_sec) / 1e6;
+    const double max_ip_goodput_mbps = (static_cast<double>(mtu * 8) * frames_per_sec) / 1e6;
+    const double rec_iperf_target_mbps = std::round((max_ip_goodput_mbps * 0.95) * 10.0) / 10.0;
+
+    const std::string rate_name = (cfg.code_rate == CodeRate::R_3_4) ? "3/4" : "1/2";
+
+    std::cout << "\n"
+              << paint(BOLD, paint(CYAN, "══════════ Параметры радиоканала ══════════")) << "\n";
+
+    section("Спектр и OFDM");
+    row("Частота дискретизации", num(sample_rate / 1e6, 2) + " МГц");
+    row("Размер FFT", std::to_string(n_fft), CYAN, "поднесущих");
+    row("Циклический префикс", std::to_string(cp_len) + " отсч.", CYAN, "(" + num((static_cast<double>(cp_len) / sample_rate) * 1e6, 2) + " мкс)");
+    row("Шаг поднесущих", num(subcarrier_spacing_khz, 2) + " кГц");
+    row("Ресурсных блоков", std::to_string(num_rbs), CYAN, "по " + std::to_string(Grid::SC_PER_RB) + " поднесущих");
+    row("Активных поднесущих", std::to_string(active_sc), CYAN, "(" + num(occupied_bw_mhz, 2) + " МГц занято)");
+    row("  данные", std::to_string(data_subs), GREEN);
+    row("  пилоты", std::to_string(pilot_subs), YELLOW);
+    row("Защитные полосы", std::to_string(guard_sc) + " подн.", CYAN, "(" + num((static_cast<double>(guard_sc) / n_fft) * 100.0, 1) + "% полосы)");
+
+    section("Структура кадра");
+    std::cout << "  " << frame_bar(total_frame_symbols, zc_symbols, header_symbols) << "\n";
+    std::cout << "  " << paint(MAGENTA, "▇") << paint(DIM, " SYNC   ")
+              << paint(YELLOW, "▇") << paint(DIM, " CTRL   ")
+              << paint(GREEN, "▇") << paint(DIM, " DATA ") << "\n\n";
+    row("OFDM-символ", std::to_string(symbol_samples) + " отсч.", CYAN, "(" + num(symbol_duration_us, 2) + " мкс)");
+    row("Синхро (Zadoff-Chu)", std::to_string(zc_symbols) + " симв.", MAGENTA, "(" + num(zc_symbols * symbol_duration_us, 2) + " мкс)");
+    row("PHY-заголовок", std::to_string(header_symbols) + " симв.", YELLOW, "QPSK, " + std::to_string(hdr_coded_bits) + " бит");
+    row("Символы данных", std::to_string(num_ofdm_symbols) + " симв.", GREEN);
+    row("Длина кадра", std::to_string(total_frame_symbols) + " симв.", CYAN, "(" + num(frame_duration_us, 2) + " мкс)");
+    row("Частота кадров", num(frames_per_sec, 2) + " кадр/с");
+
+    section("Модуляция и кодирование");
+    row("Модуляция", mod_to_string(cfg.modulation), MAGENTA, "(" + std::to_string(bps) + " бит/симв.)");
+    row("Скорость FEC", rate_name, MAGENTA, "puncturing " + std::to_string(data.punct_cfg.kept) + "/" + std::to_string(data.punct_cfg.period));
+    row("Бит на кадр (сырых)", std::to_string(bits_per_frame));
+    row("Байт после FEC", std::to_string(raw_payload_bytes));
+    row("Оверхед протокола", std::to_string(overhead_bytes) + " байт", CYAN, "FrameHeader=" + std::to_string(sizeof(FrameHeader)) + " + CRC=2");
+    row("MTU интерфейса", std::to_string(mtu) + " байт", GREEN);
+
+    section("Пропускная способность");
+    row("Сырой битрейт PHY", num(raw_phy_bitrate_mbps, 2) + " Мбит/с", CYAN, "в эфире");
+    row("Полезный битрейт PHY", num(fec_phy_bitrate_mbps, 2) + " Мбит/с", CYAN, "после FEC");
+    row("Макс. goodput (IP)", paint(BOLD, num(max_ip_goodput_mbps, 2) + " Мбит/с"), GREEN);
+    row("Target для iperf3", "≤ " + num(rec_iperf_target_mbps, 1) + " Мбит/с", YELLOW);
+    std::cout << "\n  " << paint(RED, "⚠ ") << paint(DIM, "при битрейте выше " + num(max_ip_goodput_mbps, 2) + " Мбит/с неизбежны потери от перегрузки") << "\n";
+
+    std::cout << "\n"
+              << paint(CYAN, "═══════════════════════════════════════════") << "\n\n";
 }

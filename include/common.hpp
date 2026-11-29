@@ -25,8 +25,8 @@ enum class Modulation
     QPSK,
     QAM16,
     QAM64,
+    QAM256,
 };
-
 using M = Modulation;
 
 inline const std::string mod_to_string(Modulation mod)
@@ -41,6 +41,8 @@ inline const std::string mod_to_string(Modulation mod)
         return "QAM16";
     case Modulation::QAM64:
         return "QAM64";
+    case Modulation::QAM256:
+        return "QAM256";
     default:
         return "ERROR";
     }
@@ -136,20 +138,21 @@ struct DSP {
 
 enum class DLChannel : uint8_t
 {
-    EMPTY = 0,
-    GUARD,
+    EMPTY_DATA = 0,
+    EMPTY_CTRL,
     PILOT,
-    SS,
+    GUARD,
+    DATA,
     CTRL,
-    DATA
+    SS
 };
 
 struct Allocation {
     uint16_t rnti = 0;
-    uint8_t rb_start = 0;
-    uint8_t rb_numbers = 0;
-    uint8_t sym_start = 0;
-    uint8_t sym_numbers = 0;
+    size_t rb_start = 0;
+    size_t rb_count = 0;
+    size_t sym_start = 0;
+    size_t sym_count = 0;
     Modulation mod = M::BPSK;
     DLChannel channel = DLChannel::DATA;
 
@@ -362,6 +365,9 @@ struct SharedData {
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;
+    DoubleBuffer<DLChannel> grid;
+    DoubleBuffer<double> corr;
+    DoubleBuffer<double> zc;
     DoubleBuffer<uint8_t> ip_sockets_bytes;
     DoubleBuffer<uint8_t> users_sockets_bytes;
 
