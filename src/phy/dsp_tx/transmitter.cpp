@@ -3,6 +3,15 @@
 #include <algorithm>
 #include <stdexcept>
 
+inline void pad_to_symbol(std::vector<uint8_t> &bits, size_t bps)
+{
+    if (bps == 0)
+        return;
+    const size_t rem = bits.size() % bps;
+    if (rem != 0)
+        bits.resize(bits.size() + (bps - rem), 0);
+}
+
 void OFDMTransmitter::append_ofdm_symbol(std::span<const std::complex<float>> symbols, Modulation mod, std::vector<int16_t> &buffer)
 {
     ifft_.clear();
@@ -58,12 +67,13 @@ void OFDMTransmitter::ofdm(const std::vector<uint8_t> &input, Modulation mod, st
     header_bits.resize(header_symbols_ * grid_.data.size() * hdr_bps, 0);
     scramble(header_bits);
     std::vector<std::complex<float>> header_symbols;
+    pad_to_symbol(header_bits, get_bits_per_symbol(M::QPSK));
     modulate(Modulation::QPSK, header_bits, header_symbols);
 
     auto bits = input;
     scramble(bits);
-    bits.resize(count * grid_.data.size() * bps, 0);
     std::vector<std::complex<float>> symbols;
+    pad_to_symbol(bits, get_bits_per_symbol(mod));
     modulate(mod, bits, symbols);
     buffer.reserve((1 + header_symbols_ + count) * grid_.symbol_length() * 2);
     append_symbol(zadoff_chu_, grid_.cp, buffer);

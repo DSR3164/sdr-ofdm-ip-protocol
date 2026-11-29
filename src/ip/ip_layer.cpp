@@ -232,19 +232,12 @@ void run_tun_rx(SharedData &data)
     std::vector<uint8_t> frame;
     std::unordered_map<uint16_t, ReassemblyBuffer> assembly_map;
 
-    const auto mtu = calculate_mtu(data);
-    size_t mother_bits = ((sizeof(FrameHeader) + mtu) * 8 + m) * n;
-    size_t mother_bytes = (mother_bits + 7) / 8;
-    std::vector<uint8_t> dummy(mother_bytes * 8, 0);
-    const size_t EXPECTED_LLR_SIZE = puncture(dummy, data.punct_cfg).size();
-
     while (!data.stop.load())
     {
         data.phy_ip.read(llr, true);
 
-        if (llr.size() < EXPECTED_LLR_SIZE)
+        if (llr.size() < sizeof(FrameHeader) * 8)
             continue;
-        llr.resize(EXPECTED_LLR_SIZE);
 
         auto t_start = std::chrono::steady_clock::now();
         const size_t current_bps = get_bits_per_symbol(data.dsp.ofdm_cfg.mod);

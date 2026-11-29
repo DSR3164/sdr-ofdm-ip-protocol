@@ -81,7 +81,8 @@ std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
     std::array<float, num_states> cur_metrics;
     cur_metrics[0] = 0.0f;
     std::fill(cur_metrics.begin() + 1, cur_metrics.end(), VINF_F);
-    thread_local std::vector<uint8_t> history(T * num_states, -1);
+    thread_local std::vector<uint8_t> history;
+    history.assign(T * num_states, 0xFF);
 
     for (size_t t = 0; t < T; ++t)
     {
