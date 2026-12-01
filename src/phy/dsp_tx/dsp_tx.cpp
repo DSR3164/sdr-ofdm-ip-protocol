@@ -16,7 +16,6 @@ int run_dsp_tx(SharedData &data)
 {
     logs::dsp.info("[{}] Starting", fmt::format(fmt::fg(fmt::color::cyan), "TX"));
     std::vector<uint8_t> bits;
-    std::vector<Allocation> allocation_map;
     std::vector<int16_t> buffer;
 
     Grid grid(data.dsp.ofdm_cfg);
@@ -24,6 +23,7 @@ int run_dsp_tx(SharedData &data)
     const auto zc = ofdm_zadoff_chu_symbol(grid, plan);
 
     // Scheduler input data
+    std::vector<Allocation> allocation_map;
     size_t num_rb = grid.num_rbs();
     size_t num_fft = grid.n_fft();
     size_t num_data = grid.data_subcarriers().size();
