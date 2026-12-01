@@ -1,8 +1,6 @@
-#include "common.hpp"
 #include "phy/dsp_common.hpp"
 #include "phy/dsp_rx/demodulator.hpp"
 #include "phy/dsp_tx/modulator.hpp"
-#include "phy/dsp_tx/transmitter.hpp"
 #include "phy/grid.hpp"
 #include "ip/crc.hpp"
 #include "ip/utils.hpp"
@@ -519,10 +517,4 @@ std::vector<std::complex<float>> Grid::ofdm_zadoff_chu_symbol()
     for (auto &sample : output)
         sample = { static_cast<float>(clip(sample.real())), static_cast<float>(clip(sample.imag())) };
     return output;
-}
-
-std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid)
-{
-    FFTWPlan ifft(grid.n_fft(), FFTWPlan::Inverse);
-    return ofdm_zadoff_chu_symbol(grid, ifft);
 }

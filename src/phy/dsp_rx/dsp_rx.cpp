@@ -20,11 +20,10 @@ int run_dsp_rx(SharedData &data)
     auto &dsp = data.dsp;
     dsp.sample_rate = data.sdr.get_sample_rate();
     auto buff_size = data.sdr.get_buffer_size();
-    DSPFrameHeader header;
     DSP::OFDMConfig rx_config;
     rx_config.mod = Modulation::QPSK;
 
-    Grid grid(dsp.ofdm_cfg);
+    auto &grid = data.grid;
     FFTWPlan fft(dsp.ofdm_cfg.n_subcarriers, FFTWPlan::Forward);
 
     std::chrono::steady_clock::time_point start;

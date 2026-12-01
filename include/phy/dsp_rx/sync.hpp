@@ -2,6 +2,7 @@
 
 #include "phy/dsp_common.hpp"
 #include "phy/grid.hpp"
+#include "phy/types.hpp"
 
 #include <cmath>
 #include <complex>

@@ -1,12 +1,12 @@
 #pragma once
 
-#include "common.hpp"
+#include "phy/types.hpp"
 #include "ip/fec_codec.hpp"
-#include "dsp_common.hpp"
 
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 

@@ -1,24 +1,17 @@
 #pragma once
 
-#include "common.hpp"
 #include "logger.hpp"
+#include "phy/types.hpp"
 
 #include <algorithm>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <fftw3.h>
-#include <limits>
-#include <mutex>
 #include <numbers>
 #include <vector>
 
 constexpr auto pi = std::numbers::pi_v<float>;
 constexpr auto tau = std::numbers::pi_v<float> * 2.0f;
-
-constexpr size_t header_raw_bits = 32;
-constexpr size_t max_data_symbols = 15;
-constexpr size_t max_payload_bits = std::numeric_limits<uint16_t>::max();
 
 class Grid;
 
@@ -68,32 +61,6 @@ inline size_t ceil_div(size_t value, size_t divisor)
     return value / divisor + static_cast<size_t>(value % divisor != 0);
 }
 
-std::mutex &fftw_mutex();
-
-struct FFTWPlan {
-    size_t size;
-    fftwf_complex *in = nullptr;
-    fftwf_complex *out = nullptr;
-    fftwf_plan plan = nullptr;
-
-    enum class Direction : bool
-    {
-        Inverse = false,
-        Forward = true
-    };
-    using enum Direction;
-
-    FFTWPlan(int size, Direction direction = Forward);
-    ~FFTWPlan();
-
-    FFTWPlan(const FFTWPlan &) = delete;
-    FFTWPlan &operator=(const FFTWPlan &) = delete;
-    FFTWPlan(FFTWPlan &&) = delete;
-    FFTWPlan &operator=(FFTWPlan &&) = delete;
-
-    void clear();
-};
-
 inline uint8_t encode_sliv(size_t sym_start, size_t sym_count)
 {
     constexpr size_t N = 13;
@@ -120,7 +87,11 @@ inline std::pair<size_t, size_t> decode_sliv(uint8_t sliv)
 
 inline uint16_t encode_riv(size_t total_rbs, size_t rb_start, size_t rb_count)
 {
-    assert(rb_count >= 1 && rb_start + rb_count <= total_rbs);
+    if (rb_count == 0 || rb_start + rb_count > total_rbs)
+    {
+        logs::dsp.warn("Error while encoding RIV {}, {}, total={}", rb_start, rb_count, total_rbs);
+        return 0;
+    }
 
     if ((rb_count - 1) <= (total_rbs / 2))
         return static_cast<uint16_t>(total_rbs * (rb_count - 1) + rb_start);
@@ -143,59 +114,19 @@ inline std::pair<size_t, size_t> decode_riv(size_t num_rbs, uint16_t riv)
     }
 }
 
-enum class AllocStatus : uint8_t
+inline void append_symbol(const std::vector<std::complex<float>> &symbol, size_t cp, std::vector<int16_t> &buffer)
 {
-    OK = 0,
-    OUT_OF_BOUNDS_RB,
-    OUT_OF_BOUNDS_SYM,
-    COLLISION_WITH_CTRL,
-    OVERLAP_DETECTED,
-    PAYLOAD_SIZE_MISMATCH
-};
-
-inline const std::string status_to_string(AllocStatus status)
-{
-    switch (status)
+    for (size_t i = symbol.size() - cp; i < symbol.size(); ++i)
     {
-    case AllocStatus::OK:
-        return "OK";
-    case AllocStatus::OUT_OF_BOUNDS_RB:
-        return "OUT_OF_BOUNDS_RB";
-    case AllocStatus::OUT_OF_BOUNDS_SYM:
-        return "OUT_OF_BOUNDS_SYM";
-    case AllocStatus::COLLISION_WITH_CTRL:
-        return "COLLISION_WITH_CTRL";
-    case AllocStatus::OVERLAP_DETECTED:
-        return "OVERLAP_DETECTED";
-    case AllocStatus::PAYLOAD_SIZE_MISMATCH:
-        return "PAYLOAD_SIZE_MISMATCH";
-    default:
-        return "ERROR";
+        buffer.push_back(clip(symbol[i].real()));
+        buffer.push_back(clip(symbol[i].imag()));
+    }
+    for (const auto &sample : symbol)
+    {
+        buffer.push_back(clip(sample.real()));
+        buffer.push_back(clip(sample.imag()));
     }
 }
-
-struct DCI {
-    uint16_t rnti = 0;
-    uint16_t riv = 0;
-    uint8_t sliv = 0;
-    Modulation mod = M::QAM64;
-    uint16_t bits = 0;
-    // TODO: uint8_t mcs;
-    // TODO: uint8_t harq_id;
-    // TODO: uint8_t ndi;
-};
-
-struct SlotTxPlan {
-    size_t slot_idx = 0;
-    std::vector<Allocation> entries;
-
-    void clear() { entries.clear(); }
-
-    void add(Allocation &&alloc)
-    {
-        entries.push_back(std::move(alloc));
-    }
-};
 
 class BitPacker {
   public:
@@ -252,27 +183,7 @@ void scramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
 void descramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
 void descramble_llr(std::vector<float> &llr_values, uint8_t seed = 0x5B);
 
-struct DSPFrameHeader {
-    Modulation modulation = Modulation::QAM64;
-    uint8_t ofdm_symbols_count = 0;
-    uint16_t bits_count = 0;
-
-    DSPFrameHeader(M modulation = M::BPSK, uint8_t ofmd_symbols_count = 0, uint16_t bits_count = 0)
-        : modulation(modulation),
-          ofdm_symbols_count(ofmd_symbols_count),
-          bits_count(bits_count)
-    {
-    }
-};
-
-std::vector<uint8_t> packFrameHeader(const DSPFrameHeader &header);
-bool unpackFrameHeader(const std::vector<uint8_t> &bits, const size_t data_re, DSPFrameHeader &header);
-
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data);
-size_t encoded_header_length();
-bool decode(std::vector<float> &llr, size_t encoded_size, std::vector<uint8_t> &bits);
 
 std::vector<std::complex<float>> generate_zc(int L, int q);
 std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count);
-std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid, FFTWPlan &ifft);
-std::vector<std::complex<float>> ofdm_zadoff_chu_symbol(const Grid &grid);

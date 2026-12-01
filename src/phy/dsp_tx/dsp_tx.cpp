@@ -1,6 +1,6 @@
 #include "logger.hpp"
+#include "phy/dsp_common.hpp"
 #include "phy/dsp_tx/dsp_tx.hpp"
-#include "phy/dsp_tx/transmitter.hpp"
 
 #include <chrono>
 #include <spdlog/fmt/bundled/color.h>
@@ -14,9 +14,7 @@ int run_dsp_tx(SharedData &data)
     std::vector<uint8_t> bits;
     std::vector<int16_t> buffer;
 
-    Grid grid(data.dsp.ofdm_cfg);
-    FFTWPlan plan(grid.n_fft(), FFTWPlan::Inverse);
-    const auto zc = grid.ofdm_zadoff_chu_symbol();
+    auto &grid = data.grid;
     auto mod = data.dsp.ofdm_cfg.mod;
 
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))
@@ -85,7 +83,7 @@ int run_dsp_tx(SharedData &data)
 
         logs::dsp.debug("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
         data.sdr_dsp_tx.write(buffer);
-        data.grid.write(grid.get_map());
+        data.grid_map.write(grid.get_map());
         grid.reset();
     }
 
