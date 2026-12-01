@@ -29,7 +29,8 @@ bool Scheduler::add_user(uint16_t rnti)
 {
     if (rnti == 0)
     {
-        throw std::invalid_argument("RNTI 0 is reserved");
+        logs::scheduler.critical("Can't add RNTI {}, becouse RNTI 0 is reserved", rnti);
+        return false;
     }
 
     if (std::find(rntis_.begin(), rntis_.end(), rnti) != rntis_.end())
@@ -80,6 +81,10 @@ void Scheduler::clear_users()
 
 bool Scheduler::get_pending_frames(SharedData &data)
 {
+    // logs::scheduler.info("TxQueue size: {}", data.tx_queue.size());
+    // logs::scheduler.info("Pending frames size: {}", pending_frames_.size());
+    // logs::scheduler.info("Deffered frames size: {}", deferred_frames_.size());
+
     rntis_.clear();
 
     if (not deferred_frames_.empty())
@@ -91,9 +96,15 @@ bool Scheduler::get_pending_frames(SharedData &data)
         return false;
     }
 
-    for (const auto &user : pending_frames_)
+    for (const auto &frame : pending_frames_)
     {
-        if (not add_user(user.rnti))
+        logs::scheduler.info(
+            "Pending frame: RNTI={}, payload size={}",
+            frame.rnti,
+            frame.payload.size()
+        );
+
+        if (not add_user(frame.rnti))
             continue;
     }
 
@@ -114,16 +125,13 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, co
     if (deferred_frames_.empty() && pending_frames_.empty())
         is_pending_frames = get_pending_frames(data);
 
-    if (rntis_.empty())
-        return 0;
-
     size_t last_rb = 0;
     if (is_pending_frames)
     {
         for (size_t i = 0; i < pending_frames_.size(); ++i)
         {
             size_t needed_rb = estimate_payload(pending_frames_[i].payload, available_rb_re_per_symbol, last_rb);
-            if (needed_rb == 0)
+            if (needed_rb == 0 or needed_rb > n_rbs_)
                 continue;
 
             if (last_rb + needed_rb > n_rbs_)
@@ -195,7 +203,7 @@ std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedDa
             scheduler_allocation.rb_start,
             scheduler_allocation.rb_num,
             0,
-            10,
+            12,
             Modulation::QAM64,
             DLChannel::DATA,
             scheduler_allocation.payload
@@ -208,14 +216,15 @@ std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedDa
 size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const std::vector<std::vector<RB>> &available_rb_re_per_symbol, const size_t last_rb)
 {
     if (available_rb_re_per_symbol.empty())
-        return 0;
+        logs::scheduler.warn("No available RB");
 
     if (last_rb >= n_rbs_)
-        return 0;
+        return last_rb;
 
     size_t needed_bits = payload.size();
     size_t start_rb = last_rb;
     size_t needed_rb_num = 0;
+    size_t rb_capacity_bits = 0;
 
     while (true)
     {
@@ -225,9 +234,8 @@ size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const st
             return 0;
         }
 
-        size_t rb_capacity_bits = 0;
         for (const auto &ofdm_symbol : available_rb_re_per_symbol)
-            rb_capacity_bits += ofdm_symbol[start_rb].re * 6; // QAM64(6 bits per RE)
+            rb_capacity_bits += ofdm_symbol[start_rb].re * 4; // QAM64(6 bits per RE)
 
         needed_rb_num++;
 

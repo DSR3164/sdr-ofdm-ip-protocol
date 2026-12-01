@@ -327,7 +327,7 @@ void run_tun_tx(SharedData &data)
                 }
 
                 if (!data.tx_queue.push_many(std::move(pkt_frames)))
-                    logs::tun.warn("[TX] Queue full, IP packet dropped (total dropped: {})", data.tx_queue.dropped());
+                    logs::tun.warn("[TX] Queue full {}, IP packet dropped (total dropped: {})", data.tx_queue.size(), data.tx_queue.dropped());
             }
         }
     }
