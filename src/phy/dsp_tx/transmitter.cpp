@@ -4,15 +4,6 @@
 #include <algorithm>
 #include <stdexcept>
 
-inline void pad_to_symbol(std::vector<uint8_t> &bits, size_t bps)
-{
-    if (bps == 0)
-        return;
-    const size_t rem = bits.size() % bps;
-    if (rem != 0)
-        bits.resize(bits.size() + (bps - rem), 0);
-}
-
 bool build_frame(Grid &grid, FFTWPlan &ifft, const std::vector<std::complex<float>> &zc, std::vector<uint8_t> &input, Modulation mod, std::vector<int16_t> &buffer)
 {
     buffer.clear();
@@ -47,13 +38,13 @@ bool build_frame(Grid &grid, FFTWPlan &ifft, const std::vector<std::complex<floa
     pad_to_symbol(header_bits, get_bits_per_symbol(M::QPSK));
     modulate(Modulation::QPSK, header_bits, header_qam);
 
-    scramble(input);
-    std::vector<std::complex<float>> data_qam;
-    pad_to_symbol(input, get_bits_per_symbol(mod));
-    modulate(mod, input, data_qam);
+    // scramble(input);
+    // std::vector<std::complex<float>> data_qam;
+    // pad_to_symbol(input, get_bits_per_symbol(mod));
+    // modulate(mod, input, data_qam);
 
     grid.reset();
-    grid.apply_dci(header_qam, pss_symbols);
+    // grid.apply_dci(header_qam, pss_symbols);
 
     Allocation alloc{
         .rnti = 0,
@@ -72,6 +63,8 @@ bool build_frame(Grid &grid, FFTWPlan &ifft, const std::vector<std::complex<floa
         logs::dsp.warn("Frame wasnt sent");
         return false;
     }
+
+    grid.apply_dci(result.value());
 
     const size_t total = ctrl + count;
     buffer.reserve(total * grid.symbol_length() * 2);

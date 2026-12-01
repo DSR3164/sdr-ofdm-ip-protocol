@@ -23,6 +23,8 @@ class Grid {
 
     static constexpr size_t SC_PER_RB = 12;
 
+    void frame(std::vector<int16_t> &buffer);
+
     [[nodiscard]] size_t n_fft() const noexcept { return n_fft_; }
     [[nodiscard]] size_t cp_len() const noexcept { return cp_len_; }
     [[nodiscard]] size_t zc_len() const noexcept { return 63; }
@@ -38,6 +40,7 @@ class Grid {
         return (sc < half) ? (1 + sc) : (n_fft_ - half + (sc - half));
     }
 
+    [[nodiscard]] size_t last_used_symbol() const;
     [[nodiscard]] size_t num_symbols() const noexcept { return num_symbols_; }
     [[nodiscard]] size_t num_data_symbols() const noexcept { return num_symbols_ - num_ctrl_symbols_; }
     [[nodiscard]] size_t num_rbs() const noexcept { return num_rbs_; }
@@ -47,6 +50,7 @@ class Grid {
     [[nodiscard]] const std::vector<size_t> &data_subcarriers(size_t sym) const { return data_by_sym_[sym]; }
     [[nodiscard]] const std::vector<size_t> &pilots() const { return pilots(num_ctrl_symbols_); }
     [[nodiscard]] const std::vector<size_t> &data_subcarriers() const { return data_subcarriers(num_ctrl_symbols_); }
+    [[nodiscard]] std::span<const std::complex<float>> rb_slice(std::span<const std::complex<float>> equalized, size_t rb_start, size_t rb_count) const;
 
     [[nodiscard]] std::vector<std::vector<RB>> available_rb_re_per_symbol() const;
     [[nodiscard]] size_t get_available_data_re() const;
@@ -54,9 +58,11 @@ class Grid {
 
     void reset();
     [[nodiscard]] AllocStatus can_allocate(const Allocation &alloc) const;
-    std::optional<DCI> apply_allocation(const Allocation &alloc);
+    void apply_allocations(std::span<Allocation> allocations);
+    std::optional<DCI> apply_allocation(Allocation &alloc);
     void apply_dci(const DCI &dci);
     void apply_dci(std::span<const std::complex<float>> dci_symbols, size_t first_sym);
+    std::optional<DCI> decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const;
 
     DLChannel &type_at(size_t sym, size_t sc)
     {
@@ -124,6 +130,7 @@ class Grid {
 
     void render_symbol_to_ifft(size_t sym, FFTWPlan &ifft) const;
     void export_to_time_domain(FFTWPlan &ifft, std::vector<int16_t> &tx_buffer) const;
+    std::vector<std::complex<float>> ofdm_zadoff_chu_symbol();
 
     std::vector<DLChannel> &get_map() { return map_; }
   private:
@@ -139,6 +146,7 @@ class Grid {
     std::vector<std::complex<float>> samples_;
     std::vector<DLChannel> map_;
 
+    std::vector<size_t> rb_data_offset_;
     std::vector<size_t> pilots_uniform_;
     std::vector<size_t> data_uniform_;
     std::vector<size_t> pilots_dmrs_;
@@ -147,6 +155,9 @@ class Grid {
 
     std::vector<std::vector<size_t>> pilots_by_sym_;
     std::vector<std::vector<size_t>> data_by_sym_;
+    std::vector<std::complex<float>> zadoff_chu;
     void build_tables_();
     void build_carrier_tables_();
+
+    FFTWPlan plan;
 };

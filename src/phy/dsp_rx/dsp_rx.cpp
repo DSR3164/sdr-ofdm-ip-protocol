@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <span>
 #include <spdlog/fmt/bundled/color.h>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -53,12 +54,9 @@ int run_dsp_rx(SharedData &data)
     equalized.reserve(buff_size * 2);
     for_processing.reserve(buff_size * 2);
 
-    std::vector<std::complex<float>> zadoff_chu = ofdm_zadoff_chu_symbol(grid);
+    std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
     std::vector<float> llr;
     const int zc_len = static_cast<int>(zadoff_chu.size());
-    size_t data_count = 0;
-    size_t symbols_count = 0;
-    size_t bits_per_symbol = 1;
 
     std::vector<std::complex<float>> channel_est;
 
@@ -77,6 +75,11 @@ int run_dsp_rx(SharedData &data)
             dst[i] = { static_cast<float>(p[0]), static_cast<float>(p[1]) };
     };
 
+    auto skip = [&]()
+    {
+        std::swap(raw_a, raw_b);
+    };
+
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
@@ -88,7 +91,6 @@ int run_dsp_rx(SharedData &data)
         for_processing.clear();
         for_processing.insert(for_processing.end(), raw_a.begin(), raw_a.end());
         for_processing.insert(for_processing.end(), raw_b.begin(), raw_b.end());
-        data.dsp_sockets_raw.write(for_processing);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         start = std::chrono::steady_clock::now();
@@ -145,21 +147,33 @@ int run_dsp_rx(SharedData &data)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
         ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
-        demodulate(Modulation::QPSK, header_symbols_equalized, header_bits, llr);
+        size_t data_sc = grid.data_subcarriers().size();
+        auto ctrl_symbols = std::span(header_symbols_equalized).first(data_sc);
+        auto dci_candidate = grid.decode_dci(ctrl_symbols, 0);
+        if (!dci_candidate.has_value())
+        {
+            logs::dsp.debug("No decoded DCI");
+            skip();
+            continue;
+        }
+        data.dsp_sockets_raw.write(for_processing);
 
-        decode(llr, encoded_header_length(), header_bits);
-        unpackFrameHeader(header_bits, grid.data_subcarriers().size(), header);
+        auto &dci = dci_candidate.value();
+        auto mod = dci.mod;
+        auto [rb_start, rb_count] = decode_riv(grid.num_rbs(), dci.riv);
+        auto [sym_start, sym_count] = decode_sliv(dci.sliv);
+        auto packet_bits = dci.bits;
 
-        rx_config.mod = header.modulation;
-        data_count = header.bits_count;
-        bits_per_symbol = get_bits_per_symbol(rx_config.mod);
-        symbols_count = (data_count + bits_per_symbol - 1) / bits_per_symbol;
+        logs::dsp.trace("Decoded DCI      RNTI = {}, {}", dci.rnti, mod_to_string(dci.mod));
+        logs::dsp.trace("Get data on sym start = {},  sym count = {}", sym_start, sym_count);
+        logs::dsp.trace("             RB start = {},   RB count = {}", rb_start, rb_count);
+        logs::dsp.trace("                 bits = {}", packet_bits);
 
         next += N;
-
+        rx_config.mod = mod;
         equalized.clear();
 
-        for (size_t symbol = 1; symbol < header.ofdm_symbols_count + 1; ++symbol)
+        for (size_t symbol = sym_start; symbol < sym_start + sym_count; ++symbol)
         {
             if (static_cast<int>(for_processing.size()) - next < N + CP)
                 break;
@@ -179,14 +193,11 @@ int run_dsp_rx(SharedData &data)
 
             std::vector<std::complex<float>> current_equalized;
             ofdm_equalize(symbol, current_symbol, current_equalized, grid, rx_config.mod, channel_est);
-
-            equalized.insert(equalized.end(), current_equalized.begin(), current_equalized.end());
+            auto slice = grid.rb_slice(current_equalized, rb_start, rb_count);
+            equalized.insert(equalized.end(), slice.begin(), slice.end());
 
             next += N;
         }
-
-        if (symbols_count > 0 && equalized.size() > symbols_count)
-            equalized.resize(symbols_count);
 
         data.dsp_sockets_symbols.write(equalized);
         if (cp_idx >= 0)
@@ -197,9 +208,9 @@ int run_dsp_rx(SharedData &data)
         demodulate(rx_config.mod, equalized, bits, llr);
         descramble_llr(llr);
 
-        if (data_count > 0)
-            llr.resize(data_count);
+        llr.resize(packet_bits);
 
+        logs::dsp.debug("RX equalized={} re, llr_after_demod={}", equalized.size(), llr.size());
         data.phy_ip.write(llr, true);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);

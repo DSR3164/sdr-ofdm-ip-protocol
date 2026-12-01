@@ -175,10 +175,11 @@ inline const std::string status_to_string(AllocStatus status)
 }
 
 struct DCI {
-    uint16_t rnti;
-    uint16_t riv;
-    uint8_t sliv;
-    Modulation mod;
+    uint16_t rnti = 0;
+    uint16_t riv = 0;
+    uint8_t sliv = 0;
+    Modulation mod = M::QAM64;
+    uint16_t bits = 0;
     // TODO: uint8_t mcs;
     // TODO: uint8_t harq_id;
     // TODO: uint8_t ndi;

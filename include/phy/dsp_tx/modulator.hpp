@@ -59,6 +59,19 @@ inline void qam256_mapper_3gpp(const std::vector<uint8_t> &bits, std::vector<std
                      / sqrt(170.0f);
 }
 
+inline size_t pad_to_symbol(std::vector<uint8_t> &bits, size_t bps)
+{
+    if (bps == 0)
+        return 0;
+    const size_t rem = bits.size() % bps;
+    if (rem != 0)
+    {
+        bits.resize(bits.size() + (bps - rem), 0);
+        return (bps - rem);
+    }
+    return 0;
+}
+
 inline void modulate(Modulation mod, const std::vector<uint8_t> &bits, std::vector<std::complex<float>> &symbols)
 {
     const size_t bps = get_bits_per_symbol(mod);
