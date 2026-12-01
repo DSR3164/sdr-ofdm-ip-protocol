@@ -13,6 +13,7 @@ ResourceGrid::ResourceGrid(size_t n_symbols, size_t n_rbs, size_t n_fft)
       n_rbs_(n_rbs),
       n_fft_(n_fft),
       owners_(n_rbs, 0),
+      allocated_(n_rbs, false),
       data_(n_symbols * n_rbs * RB_SIZE, Complex{})
 {
     if (n_symbols == 0 || n_rbs == 0)
@@ -163,13 +164,11 @@ bool ResourceGrid::allocate_rb(size_t rb, uint16_t rnti)
     if (rb >= n_rbs_)
         throw std::out_of_range("ResourceGrid RB index out of range");
 
-    if (rnti == 0)
-        throw std::invalid_argument("RNTI 0 is reserved");
-
-    if (owners_[rb] != 0)
+    if (allocated_[rb])
         return false;
 
     owners_[rb] = rnti;
+    allocated_[rb] = true;
     return true;
 }
 
@@ -179,6 +178,7 @@ void ResourceGrid::release_rb(size_t rb)
         throw std::out_of_range("ResourceGrid RB index out of range");
 
     owners_[rb] = 0;
+    allocated_[rb] = false;
 }
 
 uint16_t ResourceGrid::owner_of(size_t rb) const
@@ -218,9 +218,9 @@ std::map<uint16_t, std::vector<std::pair<uint8_t, uint8_t>>> ResourceGrid::get_r
 size_t ResourceGrid::get_remaining_rb_num() const
 {
     size_t remaining_rb_num = 0;
-    for (const auto &owner : owners_)
+    for (const auto &owner : allocated_)
     {
-        if (owner == 0)
+        if (owner == false)
             remaining_rb_num++;
     }
     return remaining_rb_num;

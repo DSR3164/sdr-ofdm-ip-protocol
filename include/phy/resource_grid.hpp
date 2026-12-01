@@ -56,6 +56,7 @@ class ResourceGrid {
     size_t n_rbs_;
     size_t n_fft_;
     std::vector<uint16_t> owners_;
+    std::vector<bool> allocated_;
     std::vector<Complex> data_;
     std::map<uint16_t, std::vector<std::pair<uint8_t, uint8_t>>> rntis_to_rb_;
 };
