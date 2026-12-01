@@ -27,11 +27,10 @@ Scheduler::Scheduler(size_t n_rbs, size_t data_subcarriers)
 
 bool Scheduler::add_user(uint16_t rnti)
 {
-    if (rnti == 0)
-    {
-        logs::scheduler.critical("Can't add RNTI {}, becouse RNTI 0 is reserved", rnti);
-        return false;
-    }
+    // BS RNTI = 0, можно прописать логику
+    // if (rnti == 0)
+    // {
+    // }
 
     if (std::find(rntis_.begin(), rntis_.end(), rnti) != rntis_.end())
     {
