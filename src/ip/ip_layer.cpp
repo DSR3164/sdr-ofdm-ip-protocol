@@ -455,7 +455,7 @@ void run_tun_tx(SharedData &data)
 
                     auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
                     auto bits = encode_phy_frame(data, frame, max_frame_bytes);
-                    pkt_frames.push_back({ target_dest_rnti, std::move(bits) });
+                    pkt_frames.push_back({ my_rnti, std::move(bits) });
                     offset += chunk_size;
                 }
 
@@ -491,10 +491,8 @@ void run_tun_rx(SharedData &data)
     while (!data.stop.load())
     {
         data.phy_ip.read(llr, true);
-
-        if (llr.size() < EXPECTED_LLR_SIZE)
+        if (llr.empty())
             continue;
-        llr.resize(EXPECTED_LLR_SIZE);
 
         auto t_start = std::chrono::steady_clock::now();
         llr = depuncture(llr, data.punct_cfg);
