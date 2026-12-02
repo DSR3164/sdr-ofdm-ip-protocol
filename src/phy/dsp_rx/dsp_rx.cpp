@@ -32,6 +32,7 @@ int run_dsp_rx(SharedData &data)
     std::chrono::steady_clock::time_point end;
     auto clock = std::chrono::steady_clock::now();
     std::vector<uint8_t> bits(4000);
+    uint16_t rnti = 0;
 
     std::chrono::nanoseconds duration{};
 
@@ -160,12 +161,19 @@ int run_dsp_rx(SharedData &data)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
         ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
+
+        if (rnti == 0 && not data.ip_addr.ends_with(".1"))
+        {
+            rnti = data.my_rnti.load();
+            logs::dsp.info("Get RNTI {}", rnti);
+        }
+
         size_t data_sc = grid.data_subcarriers().size();
         auto ctrl_symbols = std::span(header_symbols_equalized).first(data_sc);
-        auto dci_candidate = grid.decode_dci(ctrl_symbols, 0);
+        auto dci_candidate = grid.decode_dci(ctrl_symbols, rnti);
         if (!dci_candidate.has_value())
         {
-            logs::dsp.debug("No decoded DCI");
+            logs::dsp.trace("No decoded DCI");
             skip();
             continue;
         }

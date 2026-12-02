@@ -234,7 +234,7 @@ namespace
         g_state.enqueue_ctrl_frame(std::move(ack_frame));
     }
 
-    void handle_rx_join_ack(TunDevice &tun, const std::string &tun_name, const uint8_t *payload_ptr, size_t payload_len)
+    void handle_rx_join_ack(SharedData &data, TunDevice &tun, const std::string &tun_name, const uint8_t *payload_ptr, size_t payload_len)
     {
         auto ack = unpack_control_payload<JoinAckPayload>(payload_ptr, payload_len);
         if (!ack)
@@ -245,7 +245,9 @@ namespace
 
         if (ack->user_token == g_state.m_ue_token && !g_state.m_ue_registered.load())
         {
-            g_state.m_ue_rnti = ntohs(ack->assigned_rnti);
+            auto rnti = ntohs(ack->assigned_rnti);
+            g_state.m_ue_rnti = rnti;
+            data.my_rnti.store(rnti);
 
             in_addr ip_addr_struct{ ack->assigned_ip };
             in_addr mask_addr_struct{ ack->netmask };
@@ -566,7 +568,7 @@ void run_tun_rx(SharedData &data)
             break;
         case FrameType::JOIN_ACK:
             if (!is_bs)
-                handle_rx_join_ack(*tun, tun_name, payload_ptr, payload_len);
+                handle_rx_join_ack(data, *tun, tun_name, payload_ptr, payload_len);
             break;
         case FrameType::DATA:
             handle_rx_data(data, *tun, tun_name, assembly_map, hdr, payload_ptr, payload_len, src_rnti, dest_rnti, is_bs);
