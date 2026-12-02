@@ -58,6 +58,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("log-gui", "Log level for GUI", cxxopts::value<std::string>())
     ("log-dsp", "Log level for DSP", cxxopts::value<std::string>())
     ("log-main", "Log level for MAIN", cxxopts::value<std::string>())
+    ("log-sched", "Log level for SCHD", cxxopts::value<std::string>())
     ("log-socket", "Log level for SOCKET", cxxopts::value<std::string>())
     ("info", "Print calculated PHY/IP channel parameters and exit")
     ("h,help", "Print usage");
@@ -107,6 +108,8 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
         cfg.log.dsp = parseLevel("dsp", result["log-dsp"].as<std::string>());
     if (result.count("log-main"))
         cfg.log.main = parseLevel("main", result["log-main"].as<std::string>());
+    if (result.count("log-sched"))
+        cfg.log.sched = parseLevel("sched", result["log-sched"].as<std::string>());
     if (result.count("log-socket"))
         cfg.log.socket = parseLevel("socket", result["log-socket"].as<std::string>());
 
@@ -171,6 +174,7 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
     logs::gui.set_level(cfg.log.gui);
     logs::dsp.set_level(cfg.log.dsp);
     logs::main.set_level(cfg.log.main);
+    logs::scheduler.set_level(cfg.log.sched);
     logs::socket.set_level(cfg.log.socket);
 
     if (cfg.node == Node::A)

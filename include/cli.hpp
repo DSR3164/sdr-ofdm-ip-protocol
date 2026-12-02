@@ -18,6 +18,7 @@ struct LogConfig {
     spdlog::level::level_enum gui = spdlog::level::info;
     spdlog::level::level_enum dsp = spdlog::level::info;
     spdlog::level::level_enum main = spdlog::level::info;
+    spdlog::level::level_enum sched = spdlog::level::info;
     spdlog::level::level_enum socket = spdlog::level::info;
     void set_all(spdlog::level::level_enum level)
     {
@@ -26,6 +27,7 @@ struct LogConfig {
         gui = level;
         dsp = level;
         main = level;
+        sched = level;
         socket = level;
     }
 };
