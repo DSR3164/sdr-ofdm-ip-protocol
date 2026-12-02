@@ -15,20 +15,17 @@ struct SchedulerUser {
 std::vector<SchedulerUser> get_scheduler_users();
 
 template <std::unsigned_integral T, bool MSB_FIRST = true>
-void xor_mask(std::span<uint8_t> bits, T mask)
+void xor_mask(std::span<uint8_t> bytes, T mask)
 {
-    constexpr size_t num_bits = sizeof(T) * 8;
+    constexpr size_t num_bytes = sizeof(T);
 
-    if (bits.size() < num_bits)
-    {
-        throw std::invalid_argument("Bit buffer is smaller than mask bit-width");
-    }
+    if (bytes.size() < num_bytes)
+        throw std::invalid_argument("Byte buffer is smaller than mask width");
 
-    for (size_t i = 0; i < num_bits; ++i)
+    for (size_t i = 0; i < num_bytes; ++i)
     {
-        size_t shift = MSB_FIRST ? (num_bits - 1 - i) : i;
-        uint8_t mask_bit = static_cast<uint8_t>((mask >> shift) & 1);
-        bits[i] ^= mask_bit;
+        const size_t shift = (MSB_FIRST ? (num_bytes - 1 - i) : i) * 8;
+        bytes[i] ^= static_cast<uint8_t>((mask >> shift) & 0xFF);
     }
 }
 

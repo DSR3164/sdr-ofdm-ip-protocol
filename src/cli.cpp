@@ -226,7 +226,7 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
 
     constexpr size_t zc_symbols = 1;
     const size_t num_ofdm_symbols = grid.num_data_symbols();
-    const size_t hdr_coded_bits = encoded_header_length();
+    const size_t hdr_coded_bits = data_subs * bps;
     const size_t header_symbols = 1;
     const size_t total_frame_symbols = grid.num_symbols();
     const double frame_duration_us = total_frame_symbols * symbol_duration_us;
@@ -268,7 +268,7 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
               << paint(GREEN, "▇") << paint(DIM, " DATA ") << "\n\n";
     row("OFDM-символ", std::to_string(symbol_samples) + " отсч.", CYAN, "(" + num(symbol_duration_us, 2) + " мкс)");
     row("Синхро (Zadoff-Chu)", std::to_string(zc_symbols) + " симв.", MAGENTA, "(" + num(zc_symbols * symbol_duration_us, 2) + " мкс)");
-    row("PHY-заголовок", std::to_string(header_symbols) + " симв.", YELLOW, "QPSK, " + std::to_string(hdr_coded_bits) + " бит");
+    row("PHY-заголовок", std::to_string(header_symbols) + " симв.", YELLOW, "QAM64, " + std::to_string(hdr_coded_bits) + " бит");
     row("Символы данных", std::to_string(num_ofdm_symbols) + " симв.", GREEN);
     row("Длина кадра", std::to_string(total_frame_symbols) + " симв.", CYAN, "(" + num(frame_duration_us, 2) + " мкс)");
     row("Частота кадров", num(frames_per_sec, 2) + " кадр/с");

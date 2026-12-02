@@ -2,60 +2,6 @@
 #include "phy/dsp_common.hpp"
 #include "ip/utils.hpp"
 
-#include <stdexcept>
-
-std::mutex &fftw_mutex()
-{
-    static std::mutex mutex;
-    return mutex;
-}
-
-FFTWPlan::FFTWPlan(int size, Direction direction)
-    : size(size)
-{
-    if (size == 0 || size > std::numeric_limits<int>::max())
-        logs::dsp.critical("Invalid FFT length");
-
-    std::scoped_lock lock(fftw_mutex());
-
-    in = static_cast<fftwf_complex *>(fftwf_malloc(sizeof(fftwf_complex) * size));
-    out = static_cast<fftwf_complex *>(fftwf_malloc(sizeof(fftwf_complex) * size));
-
-    if (!in || !out)
-    {
-        fftwf_free(in);
-        fftwf_free(out);
-        logs::dsp.critical("FFT plan allocation error");
-    }
-
-    int sign = (direction == Forward) ? FFTW_FORWARD : FFTW_BACKWARD;
-    plan = fftwf_plan_dft_1d(static_cast<int>(size), in, out, sign, FFTW_MEASURE);
-
-    if (!plan)
-    {
-        fftwf_free(in);
-        fftwf_free(out);
-        logs::dsp.critical("fftwf_plan_dft_1d failed");
-    }
-}
-
-FFTWPlan::~FFTWPlan()
-{
-    std::scoped_lock lock(fftw_mutex());
-    fftwf_destroy_plan(plan);
-    fftwf_free(in);
-    fftwf_free(out);
-}
-
-void FFTWPlan::clear()
-{
-    for (size_t i = 0; i < size; ++i)
-    {
-        in[i][0] = 0.0f;
-        in[i][1] = 0.0f;
-    }
-}
-
 void scramble(std::vector<uint8_t> &bits, uint8_t seed)
 {
     if (seed == 0 || seed > 0x7F)
@@ -98,44 +44,6 @@ void descramble_llr(std::vector<float> &llr_values, uint8_t seed)
     }
 }
 
-std::vector<uint8_t> packFrameHeader(const DSPFrameHeader &header)
-{
-    std::vector<uint8_t> bits(header_raw_bits, 0);
-    uint8_t mod_val = static_cast<uint8_t>(header.modulation) - 1;
-    bits[0] = (mod_val >> 1) & 1;
-    bits[1] = mod_val & 1;
-    for (int i = 0; i < 4; ++i)
-        bits[2 + i] = (header.ofdm_symbols_count >> (3 - i)) & 1;
-    for (int i = 0; i < 16; ++i)
-        bits[6 + i] = (header.bits_count >> (15 - i)) & 1;
-    return bits;
-}
-
-bool unpackFrameHeader(const std::vector<uint8_t> &bits, const size_t data_re, DSPFrameHeader &header)
-{
-    if (bits.size() < 22)
-    {
-        logs::dsp.warn("Header is less than should be (got {} bits)", bits.size());
-        return false;
-    }
-
-    DSPFrameHeader candidate;
-    candidate.modulation = static_cast<Modulation>(((bits[0] << 1) | bits[1]) + 1);
-    for (size_t i = 0; i < 4; ++i)
-        candidate.ofdm_symbols_count |= static_cast<uint8_t>(bits[2 + i] << (3 - i));
-    for (size_t i = 0; i < 16; ++i)
-        candidate.bits_count |= static_cast<uint16_t>(bits[6 + i] << (15 - i));
-
-    const size_t bps = get_bits_per_symbol(candidate.modulation);
-    if (bps == 0 || candidate.bits_count == 0 || candidate.ofdm_symbols_count == 0 || candidate.ofdm_symbols_count > max_data_symbols)
-        return false;
-    if (ceil_div(candidate.bits_count, data_re * bps) != candidate.ofdm_symbols_count)
-        return false;
-
-    header = candidate;
-    return true;
-}
-
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data)
 {
     auto bytes = bits_to_bytes<uint8_t>(data, 8);
@@ -143,28 +51,6 @@ std::vector<uint8_t> encode(const std::vector<uint8_t> &data)
     auto bits = byte_to_bits(encoded, 8);
     auto inter = interleaving_(bits);
     return inter;
-}
-
-size_t encoded_header_length()
-{
-    const auto encoded = encode(std::vector<uint8_t>(header_raw_bits, 0));
-    if (encoded.empty())
-        logs::dsp.error("Header encoder returned no bits");
-    return encoded.size();
-}
-
-bool decode(std::vector<float> &llr, size_t encoded_size, std::vector<uint8_t> &bits)
-{
-    if (llr.size() < encoded_size)
-        return false;
-    llr.resize(encoded_size);
-    descramble_llr(llr);
-    auto bytes = viterbi_decoder_llr(deinterleaving_float(llr));
-    if (bytes.size() < header_raw_bits / 8)
-        return false;
-    bytes.resize(header_raw_bits / 8);
-    bits = byte_to_bits(bytes, 8);
-    return bits.size() == header_raw_bits;
 }
 
 std::vector<std::complex<float>> generate_zc(int L, int q)

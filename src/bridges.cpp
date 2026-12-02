@@ -185,7 +185,7 @@ int run_dsp_gui_bridge(SharedData &data, socketData &socket)
             server.send_frame(MsgType::CPCorr, corr);
         else if ((last_sent == 3) && data.zc.read(corr) == 0)
             server.send_frame(MsgType::ZCCorr, corr);
-        else if ((last_sent == 4) && data.grid.read(grid_) == 0)
+        else if ((last_sent == 4) && data.grid_map.read(grid_) == 0)
             server.send_frame(MsgType::Grid, grid_);
 
         last_sent = (last_sent + 1) % 5;
