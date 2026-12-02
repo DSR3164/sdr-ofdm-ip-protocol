@@ -100,9 +100,10 @@ bool Scheduler::get_pending_frames(SharedData &data)
     for (const auto &frame : pending_frames_)
     {
         logs::scheduler.trace(
-            "Pending frame: RNTI={}, payload size={}",
+            "Pending frame: RNTI={}, payload size={}, type={}",
             frame.rnti,
-            frame.payload.size()
+            frame.payload.size(),
+            (frame.is_control_msg ? "CTRL" : "DATA")
         );
 
         if (not add_user(frame.rnti))
@@ -128,7 +129,7 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, co
     for (size_t rb = 0; rb < n_rbs_; ++rb)
         grid.release_rb(rb);
 
-    calc_total_grid_capacity(available_rb_re_per_symbol, Modulation::QAM64); // hardcode modulation QAM64
+    calc_total_grid_capacity(available_rb_re_per_symbol, data.dsp.ofdm_cfg.mod);
 
     size_t last_rb = 0;
     while (grid.get_remaining_rb_num() != 0)
@@ -161,6 +162,7 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, co
             }
 
             size_t rb_start = last_rb;
+            M modulation = frame.is_control_msg ? M::QPSK : data.dsp.ofdm_cfg.mod;
             for (size_t rb = rb_start; rb < rb_start + needed_rb; ++rb)
                 grid.allocate_rb(rb, frame.rnti);
 
@@ -168,7 +170,8 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, co
                 frame.rnti,
                 rb_start,
                 needed_rb,
-                std::move(frame.payload)
+                std::move(frame.payload),
+                modulation
             );
             last_rb += needed_rb;
         }
@@ -198,7 +201,7 @@ std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedDa
             scheduler_allocation.rb_num,
             0,
             12,
-            Modulation::QAM64,
+            scheduler_allocation.modulation,
             DLChannel::DATA,
             scheduler_allocation.payload
         };

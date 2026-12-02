@@ -14,6 +14,7 @@ struct SchedulerAllocation {
     uint8_t rb_start;
     uint8_t rb_num;
     std::vector<uint8_t> payload;
+    Modulation modulation;
 };
 
 class Scheduler {

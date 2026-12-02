@@ -408,7 +408,7 @@ void run_tun_tx(SharedData &data)
 
                 auto bits = encode_phy_frame(data, frame, current_bps);
                 send_phy_frame(data, bits);
-                data.tx_queue.push({ BS_RNTI, std::move(bits) }, true);
+                data.tx_queue.push({ BS_RNTI, true, std::move(bits) }, true);
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -420,7 +420,7 @@ void run_tun_tx(SharedData &data)
         {
             auto bits = encode_phy_frame(data, ctrl_frame, current_bps);
             send_phy_frame(data, bits);
-            data.tx_queue.push({ UNASSIGNED_RNTI, std::move(bits) }, true);
+            data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
 
             continue;
         }
@@ -493,7 +493,7 @@ void run_tun_tx(SharedData &data)
 
                     auto bits = encode_phy_frame(data, frame, current_bps);
                     send_phy_frame(data, bits);
-                    pkt_frames.push_back({ my_rnti, std::move(bits) });
+                    pkt_frames.push_back({ my_rnti, false, std::move(bits) });
                     offset += chunk_size;
                 }
 

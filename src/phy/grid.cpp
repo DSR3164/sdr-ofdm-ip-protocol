@@ -17,7 +17,7 @@
 #include <vector>
 
 struct DCIFields {
-    static constexpr M mod = M::QAM64;
+    static constexpr M mod = M::QPSK;
     static constexpr size_t riv_b = 16;
     static constexpr size_t sliv_b = 7;
     static constexpr size_t mod_b = 3;
