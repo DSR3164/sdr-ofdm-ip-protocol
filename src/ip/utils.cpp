@@ -32,7 +32,7 @@ size_t calculate_mtu(const SharedData &data)
     return static_cast<size_t>(std::max(0, aligned));
 }
 
-std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t max_frame_bytes)
+std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame)
 {
     auto encoded = conv_encoder(frame);
     auto bits = byte_to_bits(encoded, 8);

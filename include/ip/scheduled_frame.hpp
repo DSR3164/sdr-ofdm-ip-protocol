@@ -5,7 +5,8 @@
 #include <vector>
 
 struct ScheduledFrame {
-    uint16_t rnti;
-    std::vector<uint8_t> payload;
+    bool is_conrol{ false };
+    uint16_t rnti{ 0 };
+    std::vector<uint8_t> payload{};
     std::chrono::steady_clock::time_point enqueued{};
 };

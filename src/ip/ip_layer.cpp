@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <linux/if.h>
+#include <memory>
 #include <mutex>
 #include <netinet/in.h>
 #include <optional>
@@ -199,6 +200,91 @@ namespace
         return frame;
     }
 
+    void handle_tx_join(SharedData &data, uint16_t &packet_seq, std::chrono::steady_clock::time_point &last_join_send)
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (now - last_join_send > std::chrono::milliseconds(3000))
+        {
+            last_join_send = now;
+            logs::tun.debug("[UE] Sending JOIN request (token 0x{:08X})...", g_state.m_ue_token);
+
+            JoinPayload payload{ g_state.m_ue_token, 0 };
+            auto p_bytes = pack_control_payload(payload);
+            auto frame = build_l2_frame(FrameType::JOIN, UNASSIGNED_RNTI, BS_RNTI, packet_seq++, 0, p_bytes.data(), p_bytes.size());
+            auto bits = encode_phy_frame(data, frame);
+
+            logs::tun.trace("[TX] Size: {}", bits.size());
+            data.ip_phy.write(bits, true);
+            data.tx_queue.push({ true, UNASSIGNED_RNTI, std::move(bits) }, true);
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    void handle_tx_control(SharedData &data)
+    {
+        auto ctrl_frame = g_state.pop_ctrl_frame();
+        if (ctrl_frame.empty())
+            return;
+
+        auto bits = encode_phy_frame(data, ctrl_frame);
+        data.ip_phy.write(bits, true);
+        data.tx_queue.push({ true, UNASSIGNED_RNTI, std::move(bits) }, true);
+    }
+
+    void handle_tx_data(SharedData &data, std::shared_ptr<TunDevice> tun, std::vector<uint8_t> buffer, bool is_bs, size_t mtu, uint16_t &packet_seq)
+    {
+        logs::tun.trace("data: send!");
+        ssize_t nbytes = tun->read_packet(buffer.data(), buffer.size());
+        if (nbytes < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+            logs::tun.error("[{}] Read error {}: {}", tun->get_name(), errno, strerror(errno));
+            return;
+        }
+
+        if (nbytes > 0)
+        {
+            std::vector<uint8_t> payload(buffer.data(), buffer.data() + nbytes);
+
+            uint16_t target_dest_rnti = BS_RNTI;
+            if (is_bs && nbytes >= 20)
+            {
+                uint32_t dest_ip;
+                std::memcpy(&dest_ip, buffer.data() + 16, sizeof(dest_ip));
+                target_dest_rnti = g_state.resolve_dest_rnti(dest_ip);
+            }
+
+            auto crc = calculateCRC16(payload);
+            payload.insert(payload.end(), crc.begin(), crc.end());
+
+            size_t total_len = payload.size();
+            size_t offset = 0;
+            uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
+
+            std::vector<ScheduledFrame> pkt_frames;
+            while (offset < total_len)
+            {
+                size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
+                uint8_t hflag = 0;
+                if (offset == 0)
+                    hflag |= FLAG_FIRST;
+                if (offset + chunk_size >= total_len)
+                    hflag |= FLAG_LAST;
+
+                auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
+                auto bits = encode_phy_frame(data, frame);
+                data.ip_phy.write(bits, true);
+                pkt_frames.push_back({ false, my_rnti, std::move(bits) });
+                offset += chunk_size;
+            }
+
+            if (!data.tx_queue.push_many(std::move(pkt_frames)))
+                logs::tun.warn("[TX] Queue full, IP packet dropped (total dropped: {})", data.tx_queue.dropped());
+        }
+    }
+
     void handle_rx_join(const uint8_t *payload_ptr, size_t payload_len)
     {
         auto join_req = unpack_control_payload<JoinPayload>(payload_ptr, payload_len);
@@ -360,11 +446,15 @@ void run_tun_tx(SharedData &data)
     const auto mtu = calculate_mtu(data);
     logs::tun.info("MTU: {}", mtu);
 
-    if (mtu > 0)
+    if (mtu > 1)
         data.tun->set_mtu(static_cast<int>(mtu - 2));
+    else
+    {
+        logs::tun.critical("[TX] MTU is too small: {} (minimum required: 2)", mtu);
+        return;
+    }
 
-    const size_t max_frame_bytes = sizeof(FrameHeader) + mtu;
-    uint8_t buffer[mtu];
+    std::vector<uint8_t> buffer(mtu, 0);
     uint16_t packet_seq = 0;
 
     auto last_join_send = std::chrono::steady_clock::now() - std::chrono::seconds(2);
@@ -373,34 +463,9 @@ void run_tun_tx(SharedData &data)
     while (!data.stop.load())
     {
         if (!is_bs && !g_state.m_ue_registered.load())
-        {
-            auto now = std::chrono::steady_clock::now();
-            if (now - last_join_send > std::chrono::milliseconds(3000))
-            {
-                last_join_send = now;
-                logs::tun.debug("[UE] Sending JOIN request (token 0x{:08X})...", g_state.m_ue_token);
+            handle_tx_join(data, packet_seq, last_join_send);
 
-                JoinPayload payload{ g_state.m_ue_token, 0 };
-                auto p_bytes = pack_control_payload(payload);
-                auto frame = build_l2_frame(FrameType::JOIN, UNASSIGNED_RNTI, BS_RNTI, packet_seq++, 0, p_bytes.data(), p_bytes.size());
-                auto bits = encode_phy_frame(data, frame, max_frame_bytes);
-
-                logs::tun.trace("[TX] Size: {}", bits.size());
-                data.tx_queue.push({ BS_RNTI, std::move(bits) }, true);
-            }
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
-        }
-
-        auto ctrl_frame = g_state.pop_ctrl_frame();
-        if (!ctrl_frame.empty())
-        {
-            auto bits = encode_phy_frame(data, ctrl_frame, max_frame_bytes);
-            data.tx_queue.push({ UNASSIGNED_RNTI, std::move(bits) }, true);
-
-            continue;
-        }
+        handle_tx_control(data);
 
         struct pollfd pfd = { tun->get_fd(), POLLIN, 0 };
         int ret = poll(&pfd, 1, 100);
@@ -416,54 +481,7 @@ void run_tun_tx(SharedData &data)
             continue;
 
         if (pfd.revents & POLLIN)
-        {
-            ssize_t nbytes = tun->read_packet(buffer, sizeof(buffer));
-            if (nbytes < 0)
-            {
-                if (errno == EAGAIN || errno == EWOULDBLOCK)
-                    continue;
-                logs::tun.error("[{}] Read error {}: {}", tun->get_name(), errno, strerror(errno));
-                continue;
-            }
-
-            if (nbytes > 0)
-            {
-                std::vector<uint8_t> payload(buffer, buffer + nbytes);
-
-                uint16_t target_dest_rnti = BS_RNTI;
-                if (is_bs && nbytes >= 20)
-                {
-                    uint32_t dest_ip = *reinterpret_cast<uint32_t *>(buffer + 16);
-                    target_dest_rnti = g_state.resolve_dest_rnti(dest_ip);
-                }
-
-                auto crc = calculateCRC16(payload);
-                payload.insert(payload.end(), crc.begin(), crc.end());
-
-                size_t total_len = payload.size();
-                size_t offset = 0;
-                uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
-
-                std::vector<ScheduledFrame> pkt_frames;
-                while (offset < total_len)
-                {
-                    size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
-                    uint8_t hflag = 0;
-                    if (offset == 0)
-                        hflag |= FLAG_FIRST;
-                    if (offset + chunk_size >= total_len)
-                        hflag |= FLAG_LAST;
-
-                    auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
-                    auto bits = encode_phy_frame(data, frame, max_frame_bytes);
-                    pkt_frames.push_back({ my_rnti, std::move(bits) });
-                    offset += chunk_size;
-                }
-
-                if (!data.tx_queue.push_many(std::move(pkt_frames)))
-                    logs::tun.warn("[TX] Queue full, IP packet dropped (total dropped: {})", data.tx_queue.dropped());
-            }
-        }
+            handle_tx_data(data, tun, buffer, is_bs, mtu, packet_seq);
     }
 }
 
@@ -524,8 +542,6 @@ void run_tun_rx(SharedData &data)
         uint16_t src_rnti = ntohs(hdr.src_rnti);
         uint16_t dest_rnti = ntohs(hdr.dest_rnti);
         uint16_t payload_len = ntohs(hdr.length);
-
-        logs::tun.debug("[TUN] Type: {}", hdr.type);
 
         if (frame.size() < sizeof(FrameHeader) + payload_len)
             continue;
