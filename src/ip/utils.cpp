@@ -34,13 +34,10 @@ size_t calculate_mtu(const SharedData &data)
 
 std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t max_frame_bytes)
 {
-    if (frame.size() < max_frame_bytes)
-        frame.resize(max_frame_bytes, 0);
-
     auto encoded = conv_encoder(frame);
     auto bits = byte_to_bits(encoded, 8);
-    bits = interleaving_(bits);
     bits = puncture(bits, data.punct_cfg);
+    bits = interleaving_(bits);
 
     return bits;
 }
