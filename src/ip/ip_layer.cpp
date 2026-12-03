@@ -385,6 +385,7 @@ void run_tun_tx(SharedData &data)
                 auto frame = build_l2_frame(FrameType::JOIN, UNASSIGNED_RNTI, BS_RNTI, packet_seq++, 0, p_bytes.data(), p_bytes.size());
                 auto bits = encode_phy_frame(data, frame, max_frame_bytes);
 
+                logs::tun.trace("[TX] Size: {}", bits.size());
                 data.tx_queue.push({ BS_RNTI, std::move(bits) }, true);
             }
 
@@ -482,12 +483,6 @@ void run_tun_rx(SharedData &data)
     std::vector<uint8_t> frame;
     std::unordered_map<uint16_t, ReassemblyBuffer> assembly_map;
 
-    const auto mtu = calculate_mtu(data);
-    size_t mother_bits = ((sizeof(FrameHeader) + mtu) * 8 + m) * n;
-    size_t mother_bytes = (mother_bits + 7) / 8;
-    std::vector<uint8_t> dummy(mother_bytes * 8, 0);
-    const size_t EXPECTED_LLR_SIZE = puncture(dummy, data.punct_cfg).size();
-
     while (!data.stop.load())
     {
         data.phy_ip.read(llr, true);
@@ -495,10 +490,21 @@ void run_tun_rx(SharedData &data)
             continue;
 
         auto t_start = std::chrono::steady_clock::now();
-        llr = depuncture(llr, data.punct_cfg);
+        const auto received_size = llr.size();
         llr = deinterleaving_float(llr);
+        const auto deinterleaved_size = llr.size();
+        llr = depuncture(llr, data.punct_cfg);
+        const auto depunctured_size = llr.size();
         frame = viterbi_decoder_llr(llr);
         auto t_end = std::chrono::steady_clock::now();
+
+        logs::tun.trace(
+            "[RX] LLR={}, after depuncture={}, after deinterleave={}, decoded={}",
+            received_size,
+            depunctured_size,
+            deinterleaved_size,
+            frame.size()
+        );
 
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
 
