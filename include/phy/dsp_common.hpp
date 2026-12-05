@@ -179,9 +179,9 @@ class BitUnpacker {
     }
 };
 
-void scramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
-void descramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
-void descramble_llr(std::vector<float> &llr_values, uint8_t seed = 0x5B);
+void scramble(std::vector<uint8_t> &bits, uint16_t seed = 0xACE1);
+void descramble(std::vector<uint8_t> &bits, uint16_t seed = 0xACE1);
+void descramble_llr(std::vector<float> &llr_values, uint16_t seed = 0xACE1);
 
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data);
 

@@ -2,43 +2,35 @@
 #include "phy/dsp_common.hpp"
 #include "ip/utils.hpp"
 
-void scramble(std::vector<uint8_t> &bits, uint8_t seed)
+void scramble(std::vector<uint8_t> &bits, uint16_t seed)
 {
-    if (seed == 0 || seed > 0x7F)
-    {
-        logs::dsp.warn("Scramble seed must be in range [0x01, 0x7F]");
-        return;
-    }
-
-    uint8_t lfsr = seed;
+    if (seed == 0)
+        seed = 0xACE1;
+    uint16_t lfsr = seed;
 
     for (uint8_t &bit : bits)
     {
-        uint8_t feedback = ((lfsr >> 6) ^ (lfsr >> 3)) & 1;
-        lfsr = ((lfsr << 1) | feedback) & 0x7F;
-        bit ^= feedback;
+        uint16_t feedback = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+        lfsr = (lfsr >> 1) | (feedback << 15);
+        bit ^= static_cast<uint8_t>(feedback);
     }
 }
 
-void descramble(std::vector<uint8_t> &bits, uint8_t seed)
+void descramble(std::vector<uint8_t> &bits, uint16_t seed)
 {
     scramble(bits, seed);
 }
 
-void descramble_llr(std::vector<float> &llr_values, uint8_t seed)
+void descramble_llr(std::vector<float> &llr_values, uint16_t seed)
 {
-    if (seed == 0 || seed > 0x7F)
-    {
-        logs::dsp.warn("Scramble seed must be in range [0x01, 0x7F]");
-        return;
-    }
-
-    uint8_t lfsr = seed;
+    if (seed == 0)
+        seed = 0xACE1;
+    uint16_t lfsr = seed;
 
     for (float &llr : llr_values)
     {
-        uint8_t feedback = ((lfsr >> 6) ^ (lfsr >> 3)) & 1;
-        lfsr = ((lfsr << 1) | feedback) & 0x7F;
+        uint16_t feedback = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+        lfsr = (lfsr >> 1) | (feedback << 15);
         if (feedback)
             llr = -llr;
     }
