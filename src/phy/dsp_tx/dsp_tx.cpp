@@ -1,8 +1,12 @@
+#include "common.hpp"
 #include "logger.hpp"
 #include "phy/dsp_common.hpp"
 #include "phy/dsp_tx/dsp_tx.hpp"
+#include "phy/resource_grid.hpp"
+#include "phy/scheduler.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <spdlog/fmt/bundled/color.h>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -17,11 +21,24 @@ int run_dsp_tx(SharedData &data)
     auto &grid = data.grid;
     auto mod = data.dsp.ofdm_cfg.mod;
 
+    // Scheduler input data
+    std::vector<Allocation> allocation_map;
+    size_t num_rb = grid.num_rbs();
+    size_t num_fft = grid.n_fft();
+    size_t num_data = grid.data_subcarriers().size();
+    auto available_rb_re_per_symbol = grid.available_rb_re_per_symbol();
+    Scheduler scheduler(num_rb, num_data);
+    ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
+
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     while (!data.stop.load())
     {
+        // Выход с планировщика
+        allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
+        data.l2_l1.read(allocation_map, false);
+
         data.ip_phy.read(bits, true);
         logs::dsp.debug("Get {} bits | {} bytes from [MAC]", bits.size(), bits.size() / 8);
 

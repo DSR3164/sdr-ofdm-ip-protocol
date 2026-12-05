@@ -1,10 +1,18 @@
 #pragma once
 
 #include "common.hpp"
+#include "ip/ip_layer.hpp"
 
 #include <cstdint>
 #include <span>
 #include <vector>
+
+struct SchedulerUser {
+    uint16_t rnti;
+    uint32_t ip;
+};
+
+std::vector<SchedulerUser> get_scheduler_users();
 
 template <std::unsigned_integral T, bool MSB_FIRST = true>
 void xor_mask(std::span<uint8_t> bytes, T mask)

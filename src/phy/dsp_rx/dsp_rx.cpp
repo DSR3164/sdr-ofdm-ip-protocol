@@ -4,6 +4,8 @@
 #include "phy/dsp_rx/dsp_rx.hpp"
 #include "phy/dsp_rx/equalizer.hpp"
 #include "phy/dsp_rx/sync.hpp"
+#include "phy/resource_grid.hpp"
+#include "phy/scheduler.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +32,7 @@ int run_dsp_rx(SharedData &data)
     std::chrono::steady_clock::time_point end;
     auto clock = std::chrono::steady_clock::now();
     std::vector<uint8_t> bits(4000);
+    uint16_t rnti = 0;
 
     std::chrono::nanoseconds duration{};
 
@@ -82,8 +85,20 @@ int run_dsp_rx(SharedData &data)
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
+    // Scheduler input data
+    std::vector<Allocation> allocation_map;
+    size_t num_rb = grid.num_rbs();
+    size_t num_fft = grid.n_fft();
+    size_t num_data = grid.data_subcarriers().size();
+    auto available_rb_re_per_symbol = grid.available_rb_re_per_symbol();
+    Scheduler scheduler(num_rb, num_data);
+    ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
+
     while (!data.stop.load())
     {
+        allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
+        data.l2_l1.read(allocation_map, false);
+
         data.sdr_dsp_rx.read(temp_b, true);
         convert(temp_b, raw_b);
 
@@ -146,12 +161,19 @@ int run_dsp_rx(SharedData &data)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
         ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
+
+        if (rnti == 0 && not data.ip_addr.ends_with(".1"))
+        {
+            rnti = data.my_rnti.load();
+            logs::dsp.info("Get RNTI {}", rnti);
+        }
+
         size_t data_sc = grid.data_subcarriers().size();
         auto ctrl_symbols = std::span(header_symbols_equalized).first(data_sc);
-        auto dci_candidate = grid.decode_dci(ctrl_symbols, 0);
+        auto dci_candidate = grid.decode_dci(ctrl_symbols, rnti);
         if (!dci_candidate.has_value())
         {
-            logs::dsp.debug("No decoded DCI");
+            logs::dsp.trace("No decoded DCI");
             skip();
             continue;
         }
