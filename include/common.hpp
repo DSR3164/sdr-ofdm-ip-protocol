@@ -5,6 +5,7 @@
 #include "phy/types.hpp"
 #include "ip/fec_codec.hpp"
 #include "ip/tun_layer.hpp"
+#include "ip/tx_queue.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -211,6 +212,7 @@ struct StatsHistory {
 struct SharedData {
     std::atomic<bool> stop{ false };
     std::atomic<bool> is_gui_run{ false };
+    std::atomic<uint16_t> my_rnti{ 0 };
 
     DSP dsp;
     Grid grid;
@@ -219,6 +221,8 @@ struct SharedData {
     DoubleBuffer<uint8_t> ip_phy;
     DoubleBuffer<float> phy_ip;
     DoubleBuffer<Allocation> l2_l1;
+
+    TxQueue tx_queue{ 16, std::chrono::microseconds(500), 512 };
 
     DoubleBuffer<int16_t> sdr_dsp_tx;
     DoubleBuffer<int16_t> sdr_dsp_rx;

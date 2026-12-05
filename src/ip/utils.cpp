@@ -12,12 +12,18 @@ size_t calculate_mtu(const SharedData &data)
     return mtu;
 }
 
-void send_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t max_frame_bytes, size_t c)
+std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t current_bps)
 {
+
     auto encoded = conv_encoder(frame);
     auto bits = byte_to_bits(encoded, 8);
     bits = puncture(bits, data.punct_cfg);
-    bits = interleaving_(bits, c);
+    bits = interleaving_(bits, current_bps);
 
+    return bits;
+}
+
+void send_phy_frame(SharedData &data, std::vector<uint8_t> &bits)
+{
     data.ip_phy.write(bits, true);
 }

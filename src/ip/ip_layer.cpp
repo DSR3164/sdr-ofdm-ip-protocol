@@ -5,6 +5,7 @@
 #include "ip/fec_codec.hpp"
 #include "ip/ip_layer.hpp"
 #include "ip/ip_nat.hpp"
+#include "ip/scheduled_frame.hpp"
 #include "ip/tun_layer.hpp"
 #include "ip/utils.hpp"
 
@@ -15,31 +16,321 @@
 #include <cstddef>
 #include <cstdint>
 #include <linux/if.h>
+#include <mutex>
 #include <netinet/in.h>
+#include <optional>
 #include <poll.h>
 #include <queue>
 #include <random>
 #include <string>
 #include <sys/poll.h>
 #include <thread>
-#include <vector>
+#include <utility>
 
-static std::mutex g_state_mtx;
-static std::queue<std::vector<uint8_t>> g_ctrl_tx_queue;
-
-void enqueue_ctrl_frame(std::vector<uint8_t> frame)
+namespace
 {
-    std::scoped_lock lock(g_state_mtx);
-    g_ctrl_tx_queue.push(std::move(frame));
+    struct LinkSessionState {
+      private:
+        std::mutex m_state_mtx;
+        std::queue<std::vector<uint8_t>> m_ctrl_tx_queue;
+        std::unordered_map<uint16_t, ClientSession> m_clients_by_rnti;
+        std::unordered_map<uint32_t, uint16_t> m_rnti_by_ip;
+        uint16_t m_next_rnti = MIN_UE_RNTI;
+
+        uint16_t allocate_rnti_locked()
+        {
+            for (uint32_t i = MIN_UE_RNTI; i <= MAX_UE_RNTI; ++i)
+            {
+                const uint16_t candidate = m_next_rnti;
+
+                m_next_rnti = (candidate == MAX_UE_RNTI)
+                                  ? MIN_UE_RNTI
+                                  : candidate + 1;
+
+                if (!m_clients_by_rnti.contains(candidate))
+                    return candidate;
+            }
+
+            return UNASSIGNED_RNTI;
+        }
+
+        uint32_t allocate_ip_locked()
+        {
+            for (uint16_t host = MIN_UE_IP; host <= MAX_UE_IP; ++host)
+            {
+                uint32_t candidate = htonl(IP_NETWORK | host);
+
+                if (!m_rnti_by_ip.contains(candidate))
+                    return candidate;
+            }
+
+            return 0;
+        }
+      public:
+        std::atomic<uint16_t> m_ue_rnti{ UNASSIGNED_RNTI };
+        uint32_t m_ue_token = 0;
+        std::atomic<bool> m_ue_registered{ false };
+        void enqueue_ctrl_frame(std::vector<uint8_t> frame)
+        {
+            std::scoped_lock lock(m_state_mtx);
+            m_ctrl_tx_queue.push(std::move(frame));
+        }
+
+        std::vector<uint8_t> pop_ctrl_frame()
+        {
+            std::vector<uint8_t> ctrl_frame;
+            {
+                std::scoped_lock lock(m_state_mtx);
+                if (!m_ctrl_tx_queue.empty())
+                {
+                    ctrl_frame = std::move(m_ctrl_tx_queue.front());
+                    m_ctrl_tx_queue.pop();
+                }
+            }
+
+            return ctrl_frame;
+        }
+
+        uint16_t resolve_dest_rnti(uint32_t dest_ip)
+        {
+            std::scoped_lock lock(m_state_mtx);
+            if (m_rnti_by_ip.contains(dest_ip))
+                return m_rnti_by_ip[dest_ip];
+            else
+                return BROADCAST_RNTI;
+        }
+
+        std::optional<std::pair<uint16_t, uint32_t>> register_or_refresh_client(uint32_t user_token)
+        {
+            std::scoped_lock lock(m_state_mtx);
+            for (auto &[cid, sess] : m_clients_by_rnti)
+            {
+                if (sess.user_token == user_token)
+                {
+                    sess.last_seen = std::chrono::steady_clock::now();
+                    return std::make_pair(sess.rnti, sess.ip);
+                }
+            }
+
+            auto assigned_rnti = allocate_rnti_locked();
+
+            if (assigned_rnti == UNASSIGNED_RNTI)
+            {
+                logs::tun.warn("[BS] No free RNTI available");
+                return std::nullopt;
+            }
+
+            auto assigned_ip = allocate_ip_locked();
+            if (assigned_ip == 0)
+            {
+                logs::tun.warn("[BS] No free IP addresses available");
+                return std::nullopt;
+            }
+
+            m_clients_by_rnti[assigned_rnti] = {
+                assigned_rnti,
+                user_token,
+                assigned_ip,
+                std::chrono::steady_clock::now()
+            };
+
+            m_rnti_by_ip[assigned_ip] = assigned_rnti;
+
+            return std::make_pair(assigned_rnti, assigned_ip);
+        }
+
+        std::vector<ClientInfo> clients_snapshot()
+        {
+            std::scoped_lock lock(m_state_mtx);
+
+            std::vector<ClientInfo> clients;
+            clients.reserve(m_clients_by_rnti.size());
+
+            for (const auto &[rnti, session] : m_clients_by_rnti)
+                clients.push_back({ session.rnti, session.user_token, session.ip });
+
+            return clients;
+        }
+    };
+
+    LinkSessionState g_state;
+
+    template <typename T>
+    std::vector<uint8_t> pack_control_payload(const T &msg)
+    {
+        std::vector<uint8_t> bytes((reinterpret_cast<const uint8_t *>(&msg)), reinterpret_cast<const uint8_t *>(&msg) + sizeof(T));
+        auto crc = calculateCRC16(bytes);
+        bytes.insert(bytes.end(), crc.begin(), crc.end());
+
+        return bytes;
+    }
+
+    template <typename T>
+    std::optional<T> unpack_control_payload(const uint8_t *ptr, size_t len)
+    {
+        if (ptr == nullptr || len < sizeof(T) + 2)
+            return std::nullopt;
+
+        std::vector<uint8_t> body(ptr, ptr + sizeof(T));
+        auto expected_crc = calculateCRC16(body);
+
+        if (expected_crc[0] != ptr[sizeof(T)] || expected_crc[1] != ptr[sizeof(T) + 1])
+            return std::nullopt;
+        T msg{};
+        std::memcpy(&msg, ptr, sizeof(T));
+        return msg;
+    }
+
+    std::vector<uint8_t> build_l2_frame(FrameType ftype, uint16_t src_rnti, uint16_t dest_rnti, uint16_t seq, uint8_t flags, const uint8_t *payload, size_t payload_len)
+    {
+        FrameHeader join_hdr{};
+        join_hdr.magic = htons(FRAME_MAGIC);
+        join_hdr.type = static_cast<uint8_t>(ftype);
+        join_hdr.src_rnti = htons(src_rnti);
+        join_hdr.dest_rnti = htons(dest_rnti);
+        join_hdr.seq = htons(seq);
+        join_hdr.length = htons(static_cast<uint16_t>(payload_len));
+        join_hdr.flags = flags;
+
+        std::vector<uint8_t> frame(sizeof(FrameHeader) + payload_len);
+        memcpy(frame.data(), &join_hdr, sizeof(FrameHeader));
+        if (payload != nullptr && payload_len > 0)
+            memcpy(frame.data() + sizeof(FrameHeader), payload, payload_len);
+
+        return frame;
+    }
+
+    void handle_rx_join(const uint8_t *payload_ptr, size_t payload_len)
+    {
+        auto join_req = unpack_control_payload<JoinPayload>(payload_ptr, payload_len);
+        if (!join_req)
+        {
+            logs::tun.debug("[BS] Invalid JOIN payload or CRC mismatch, dropping");
+            return;
+        }
+
+        auto reg = g_state.register_or_refresh_client(join_req->user_token);
+        if (!reg)
+            return;
+
+        auto [assigned_rnti, assigned_ip] = *reg;
+
+        logs::tun.info(
+            "[BS] Valid JOIN! Token: 0x{:08X} -> RNTI={}, IP=10.0.0.{}",
+            join_req->user_token,
+            assigned_rnti,
+            (ntohl(assigned_ip) & 0xFF)
+        );
+
+        JoinAckPayload ack_payload{};
+        ack_payload.user_token = join_req->user_token;
+        ack_payload.assigned_rnti = htons(assigned_rnti);
+        ack_payload.assigned_ip = assigned_ip;
+        ack_payload.netmask = inet_addr("255.255.255.0");
+        ack_payload.gateway = inet_addr("10.0.0.1");
+
+        auto ack_bytes = pack_control_payload(ack_payload);
+        auto ack_frame = build_l2_frame(FrameType::JOIN_ACK, BS_RNTI, UNASSIGNED_RNTI, 0, 0, ack_bytes.data(), ack_bytes.size());
+        g_state.enqueue_ctrl_frame(std::move(ack_frame));
+    }
+
+    void handle_rx_join_ack(SharedData &data, TunDevice &tun, const std::string &tun_name, const uint8_t *payload_ptr, size_t payload_len)
+    {
+        auto ack = unpack_control_payload<JoinAckPayload>(payload_ptr, payload_len);
+        if (!ack)
+        {
+            logs::tun.debug("[UE] Invalid JOINACK payload or CRC mismatch, dropping");
+            return;
+        }
+
+        if (ack->user_token == g_state.m_ue_token && !g_state.m_ue_registered.load())
+        {
+            auto rnti = ntohs(ack->assigned_rnti);
+            g_state.m_ue_rnti = rnti;
+            data.my_rnti.store(rnti);
+
+            in_addr ip_addr_struct{ ack->assigned_ip };
+            in_addr mask_addr_struct{ ack->netmask };
+            std::string ip_str = inet_ntoa(ip_addr_struct);
+            std::string mask_str = inet_ntoa(mask_addr_struct);
+
+            logs::tun.info(
+                "[UE] Successfully registered! RNTI: {}, IP: {}/{}",
+                g_state.m_ue_rnti.load(), ip_str, mask_str
+            );
+
+            tun.set_ip_and_up(ip_str, mask_str);
+            enable_client(tun_name);
+
+            g_state.m_ue_registered.store(true);
+        }
+        return;
+    }
+
+    void handle_rx_data(SharedData &data, TunDevice &tun, const std::string &tun_name, std::unordered_map<uint16_t, ReassemblyBuffer> &assembly_map, const FrameHeader &hdr, const uint8_t *payload_ptr, size_t payload_len, uint16_t src_rnti, uint16_t dest_rnti, bool is_bs)
+    {
+        uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
+
+        if (dest_rnti != my_rnti && dest_rnti != BROADCAST_RNTI)
+            return;
+
+        uint16_t seq = ntohs(hdr.seq);
+        auto &res_buf = assembly_map[src_rnti];
+
+        if (hdr.flags & FLAG_FIRST)
+        {
+            res_buf.data.clear();
+            res_buf.last_seq = seq;
+            res_buf.active = true;
+        }
+        else
+        {
+            if (!res_buf.active || static_cast<uint16_t>(res_buf.last_seq + 1) != seq)
+            {
+                res_buf.active = false;
+                res_buf.data.clear();
+                return;
+            }
+            res_buf.last_seq = seq;
+        }
+
+        res_buf.last_update = std::chrono::steady_clock::now();
+        res_buf.data.insert(res_buf.data.end(), payload_ptr, payload_ptr + payload_len);
+
+        if (hdr.flags & FLAG_LAST)
+        {
+            auto &full_packet = res_buf.data;
+            if (full_packet.size() > 2)
+            {
+                auto crc_rx = std::vector<uint8_t>(full_packet.end() - 2, full_packet.end());
+                full_packet.erase(full_packet.end() - 2, full_packet.end());
+
+                if (calculateCRC16(full_packet) == crc_rx)
+                {
+                    ssize_t written = tun.write_packet(full_packet.data(), full_packet.size());
+                    if (written >= 0)
+                    {
+                        data.snap.is_packet = true;
+                        data.history.push(data.snap);
+                        data.snap.reset();
+                    }
+                }
+                else
+                {
+                    logs::tun.debug("[{}] DATA CRC mismatch, dropped", tun_name);
+                }
+            }
+            res_buf.active = false;
+            res_buf.data.clear();
+        }
+    }
+
+} // namespace
+
+std::vector<ClientInfo> get_clients_snapshot()
+{
+    return g_state.clients_snapshot();
 }
-
-static std::unordered_map<uint16_t, ClientSession> g_clients_by_id;
-static std::unordered_map<uint32_t, uint16_t> g_id_by_ip;
-static uint16_t g_next_client_id = 1;
-
-static std::atomic<bool> g_ue_registered{ false };
-static std::atomic<uint16_t> g_ue_my_id{ UNASSIGNED_ID };
-static uint32_t g_ue_token = 0;
 
 void run_tun_tx(SharedData &data)
 {
@@ -65,15 +356,15 @@ void run_tun_tx(SharedData &data)
     else
     {
         std::random_device rd;
-        g_ue_token = static_cast<uint32_t>(rd());
-        logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_ue_token);
+        g_state.m_ue_token = static_cast<uint32_t>(rd());
+        logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_state.m_ue_token);
     }
 
     const auto mtu = calculate_mtu(data);
     logs::tun.info("MTU: {}", mtu);
 
     if (mtu > 0)
-        data.tun->set_mtu(static_cast<int>(mtu));
+        data.tun->set_mtu(static_cast<int>(mtu - 2));
 
     const size_t max_frame_bytes = sizeof(FrameHeader) + mtu;
     uint8_t buffer[mtu];
@@ -86,15 +377,15 @@ void run_tun_tx(SharedData &data)
     {
         const size_t current_bps = get_bits_per_symbol(data.dsp.ofdm_cfg.mod);
 
-        if (!is_bs && !g_ue_registered.load())
+        if (!is_bs && !g_state.m_ue_registered.load())
         {
             auto now = std::chrono::steady_clock::now();
             if (now - last_join_send > std::chrono::milliseconds(3000))
             {
                 last_join_send = now;
-                logs::tun.debug("[UE] Sending JOIN request (token 0x{:08X})...", g_ue_token);
+                logs::tun.debug("[UE] Sending JOIN request (token 0x{:08X})...", g_state.m_ue_token);
 
-                JoinPayload payload{ g_ue_token, 0 };
+                JoinPayload payload{ g_state.m_ue_token, 0 };
                 std::vector<uint8_t> p_bytes(
                     reinterpret_cast<uint8_t *>(&payload),
                     reinterpret_cast<uint8_t *>(&payload) + sizeof(JoinPayload)
@@ -106,8 +397,8 @@ void run_tun_tx(SharedData &data)
                 FrameHeader join_hdr{};
                 join_hdr.magic = htons(FRAME_MAGIC);
                 join_hdr.type = static_cast<uint8_t>(FrameType::JOIN);
-                join_hdr.src_id = htons(UNASSIGNED_ID);
-                join_hdr.dest_id = htons(BS_USER_ID);
+                join_hdr.src_rnti = htons(UNASSIGNED_RNTI);
+                join_hdr.dest_rnti = htons(BS_RNTI);
                 join_hdr.seq = htons(packet_seq++);
                 join_hdr.length = htons(static_cast<uint16_t>(p_bytes.size()));
 
@@ -115,28 +406,23 @@ void run_tun_tx(SharedData &data)
                 memcpy(frame.data(), &join_hdr, sizeof(FrameHeader));
                 memcpy(frame.data() + sizeof(FrameHeader), p_bytes.data(), p_bytes.size());
 
-                send_phy_frame(data, frame, max_frame_bytes, current_bps);
+                auto bits = encode_phy_frame(data, frame, current_bps);
+                send_phy_frame(data, bits);
+                data.tx_queue.push({ BS_RNTI, true, std::move(bits) }, true);
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
 
+        auto ctrl_frame = g_state.pop_ctrl_frame();
+        if (!ctrl_frame.empty())
         {
-            std::vector<uint8_t> ctrl_frame;
-            {
-                std::scoped_lock lock(g_state_mtx);
-                if (!g_ctrl_tx_queue.empty())
-                {
-                    ctrl_frame = std::move(g_ctrl_tx_queue.front());
-                    g_ctrl_tx_queue.pop();
-                }
-            }
-            if (!ctrl_frame.empty())
-            {
-                send_phy_frame(data, ctrl_frame, max_frame_bytes, current_bps);
-                continue;
-            }
+            auto bits = encode_phy_frame(data, ctrl_frame, current_bps);
+            send_phy_frame(data, bits);
+            data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
+
+            continue;
         }
 
         struct pollfd pfd = { tun->get_fd(), POLLIN, 0 };
@@ -167,15 +453,11 @@ void run_tun_tx(SharedData &data)
             {
                 std::vector<uint8_t> payload(buffer, buffer + nbytes);
 
-                uint16_t target_dest_id = BS_USER_ID;
+                uint16_t target_dest_rnti = BS_RNTI;
                 if (is_bs && nbytes >= 20)
                 {
                     uint32_t dest_ip = *reinterpret_cast<uint32_t *>(buffer + 16);
-                    std::scoped_lock lock(g_state_mtx);
-                    if (g_id_by_ip.contains(dest_ip))
-                        target_dest_id = g_id_by_ip[dest_ip];
-                    else
-                        target_dest_id = BROADCAST_USER_ID;
+                    target_dest_rnti = g_state.resolve_dest_rnti(dest_ip);
                 }
 
                 auto crc = calculateCRC16(payload);
@@ -183,8 +465,9 @@ void run_tun_tx(SharedData &data)
 
                 size_t total_len = payload.size();
                 size_t offset = 0;
-                uint16_t my_id = is_bs ? BS_USER_ID : g_ue_my_id.load();
+                uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
 
+                std::vector<ScheduledFrame> pkt_frames;
                 while (offset < total_len)
                 {
                     size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
@@ -197,8 +480,8 @@ void run_tun_tx(SharedData &data)
                     FrameHeader hdr{};
                     hdr.magic = htons(FRAME_MAGIC);
                     hdr.type = static_cast<uint8_t>(FrameType::DATA);
-                    hdr.src_id = htons(my_id);
-                    hdr.dest_id = htons(target_dest_id);
+                    hdr.src_rnti = htons(my_rnti);
+                    hdr.dest_rnti = htons(target_dest_rnti);
                     hdr.length = htons(static_cast<uint16_t>(chunk_size));
                     hdr.seq = htons(packet_seq++);
                     hdr.flags = hflag;
@@ -208,9 +491,14 @@ void run_tun_tx(SharedData &data)
                     frame.insert(frame.end(), hdr_ptr, hdr_ptr + sizeof(FrameHeader));
                     frame.insert(frame.end(), payload.begin() + offset, payload.begin() + offset + chunk_size);
 
-                    send_phy_frame(data, frame, max_frame_bytes, current_bps);
+                    auto bits = encode_phy_frame(data, frame, current_bps);
+                    send_phy_frame(data, bits);
+                    pkt_frames.push_back({ my_rnti, false, std::move(bits) });
                     offset += chunk_size;
                 }
+
+                if (!data.tx_queue.push_many(std::move(pkt_frames)))
+                    logs::tun.warn("[TX] Queue full {}, IP packet dropped (total dropped: {})", data.tx_queue.size(), data.tx_queue.dropped());
             }
         }
     }
@@ -261,8 +549,8 @@ void run_tun_rx(SharedData &data)
         }
 
         auto type = static_cast<FrameType>(hdr.type);
-        uint16_t src_id = ntohs(hdr.src_id);
-        uint16_t dest_id = ntohs(hdr.dest_id);
+        uint16_t src_rnti = ntohs(hdr.src_rnti);
+        uint16_t dest_rnti = ntohs(hdr.dest_rnti);
         uint16_t payload_len = ntohs(hdr.length);
 
         logs::tun.trace("[TUN] Type: {}", hdr.type);
@@ -272,181 +560,21 @@ void run_tun_rx(SharedData &data)
 
         uint8_t *payload_ptr = frame.data() + sizeof(FrameHeader);
 
-        if (is_bs && type == FrameType::JOIN)
+        switch (type)
         {
-            if (payload_len < sizeof(JoinPayload) + 2)
-                continue;
-
-            std::vector<uint8_t> p_bytes(payload_ptr, payload_ptr + payload_len);
-            auto rx_crc = std::vector<uint8_t>(p_bytes.end() - 2, p_bytes.end());
-            p_bytes.erase(p_bytes.end() - 2, p_bytes.end());
-
-            if (calculateCRC16(p_bytes) != rx_crc)
-            {
-                logs::tun.debug("[BS] JOIN CRC mismatch, dropping corrupt packet");
-                continue;
-            }
-
-            JoinPayload join_req;
-            memcpy(&join_req, p_bytes.data(), sizeof(JoinPayload));
-
-            uint16_t assigned_id = 0;
-            uint32_t assigned_ip = 0;
-
-            {
-                std::scoped_lock lock(g_state_mtx);
-                for (auto &[cid, sess] : g_clients_by_id)
-                {
-                    if (sess.user_token == join_req.user_token)
-                    {
-                        assigned_id = sess.user_id;
-                        assigned_ip = sess.ip;
-                        sess.last_seen = std::chrono::steady_clock::now();
-                        break;
-                    }
-                }
-
-                if (assigned_id == 0)
-                {
-                    assigned_id = g_next_client_id++;
-                    assigned_ip = htonl(0x0A000000 | (assigned_id + 1));
-                    g_clients_by_id[assigned_id] = {
-                        assigned_id,
-                        join_req.user_token,
-                        assigned_ip,
-                        std::chrono::steady_clock::now()
-                    };
-                    g_id_by_ip[assigned_ip] = assigned_id;
-                }
-            }
-
-            logs::tun.info(
-                "[BS] Valid JOIN! Token: 0x{:08X} -> ID={}, IP=10.0.0.{}",
-                join_req.user_token, assigned_id, (assigned_id + 1)
-            );
-
-            JoinAckPayload ack_payload{};
-            ack_payload.user_token = join_req.user_token;
-            ack_payload.assigned_id = htons(assigned_id);
-            ack_payload.assigned_ip = assigned_ip;
-            ack_payload.netmask = inet_addr("255.255.255.0");
-            ack_payload.gateway = inet_addr("10.0.0.1");
-
-            std::vector<uint8_t> ack_bytes(
-                reinterpret_cast<uint8_t *>(&ack_payload),
-                reinterpret_cast<uint8_t *>(&ack_payload) + sizeof(JoinAckPayload)
-            );
-            auto ack_crc = calculateCRC16(ack_bytes);
-            ack_bytes.insert(ack_bytes.end(), ack_crc.begin(), ack_crc.end());
-
-            FrameHeader ack_hdr{};
-            ack_hdr.magic = htons(FRAME_MAGIC);
-            ack_hdr.type = static_cast<uint8_t>(FrameType::JOIN_ACK);
-            ack_hdr.src_id = htons(BS_USER_ID);
-            ack_hdr.dest_id = htons(UNASSIGNED_ID);
-            ack_hdr.length = htons(static_cast<uint16_t>(ack_bytes.size()));
-
-            std::vector<uint8_t> ack_frame(sizeof(FrameHeader) + ack_bytes.size());
-            memcpy(ack_frame.data(), &ack_hdr, sizeof(FrameHeader));
-            memcpy(ack_frame.data() + sizeof(FrameHeader), ack_bytes.data(), ack_bytes.size());
-
-            enqueue_ctrl_frame(std::move(ack_frame));
-            continue;
-        }
-
-        if (!is_bs && type == FrameType::JOIN_ACK)
-        {
-            if (payload_len < sizeof(JoinAckPayload) + 2)
-                continue;
-
-            std::vector<uint8_t> ack_bytes(payload_ptr, payload_ptr + payload_len);
-            auto rx_crc = std::vector<uint8_t>(ack_bytes.end() - 2, ack_bytes.end());
-            ack_bytes.erase(ack_bytes.end() - 2, ack_bytes.end());
-
-            if (calculateCRC16(ack_bytes) != rx_crc)
-            {
-                logs::tun.debug("[UE] JOIN_ACK CRC mismatch, dropping");
-                continue;
-            }
-
-            JoinAckPayload ack;
-            memcpy(&ack, ack_bytes.data(), sizeof(JoinAckPayload));
-
-            if (ack.user_token == g_ue_token && !g_ue_registered.load())
-            {
-                g_ue_my_id = ntohs(ack.assigned_id);
-
-                in_addr ip_addr_struct{ ack.assigned_ip };
-                in_addr mask_addr_struct{ ack.netmask };
-                std::string ip_str = inet_ntoa(ip_addr_struct);
-                std::string mask_str = inet_ntoa(mask_addr_struct);
-
-                logs::tun.info("[UE] Successfully registered! ID: {}, IP: {}/{}", g_ue_my_id.load(), ip_str, mask_str);
-
-                tun->set_ip_and_up(ip_str, mask_str);
-                enable_client(tun_name);
-
-                g_ue_registered.store(true);
-            }
-            continue;
-        }
-
-        if (type == FrameType::DATA)
-        {
-            uint16_t my_id = is_bs ? BS_USER_ID : g_ue_my_id.load();
-
-            if (dest_id != my_id && dest_id != BROADCAST_USER_ID)
-                continue;
-
-            uint16_t seq = ntohs(hdr.seq);
-            auto &res_buf = assembly_map[src_id];
-
-            if (hdr.flags & FLAG_FIRST)
-            {
-                res_buf.data.clear();
-                res_buf.last_seq = seq;
-                res_buf.active = true;
-            }
-            else
-            {
-                if (!res_buf.active || static_cast<uint16_t>(res_buf.last_seq + 1) != seq)
-                {
-                    res_buf.active = false;
-                    res_buf.data.clear();
-                    continue;
-                }
-                res_buf.last_seq = seq;
-            }
-
-            res_buf.last_update = std::chrono::steady_clock::now();
-            res_buf.data.insert(res_buf.data.end(), payload_ptr, payload_ptr + payload_len);
-
-            if (hdr.flags & FLAG_LAST)
-            {
-                auto &full_packet = res_buf.data;
-                if (full_packet.size() > 2)
-                {
-                    auto crc_rx = std::vector<uint8_t>(full_packet.end() - 2, full_packet.end());
-                    full_packet.erase(full_packet.end() - 2, full_packet.end());
-
-                    if (calculateCRC16(full_packet) == crc_rx)
-                    {
-                        ssize_t written = tun->write_packet(full_packet.data(), full_packet.size());
-                        if (written >= 0)
-                        {
-                            data.snap.is_packet = true;
-                            data.history.push(data.snap);
-                            data.snap.reset();
-                        }
-                    }
-                    else
-                    {
-                        logs::tun.debug("[{}] DATA CRC mismatch, dropped", tun_name);
-                    }
-                }
-                res_buf.active = false;
-                res_buf.data.clear();
-            }
+        case FrameType::JOIN:
+            if (is_bs)
+                handle_rx_join(payload_ptr, payload_len);
+            break;
+        case FrameType::JOIN_ACK:
+            if (!is_bs)
+                handle_rx_join_ack(data, *tun, tun_name, payload_ptr, payload_len);
+            break;
+        case FrameType::DATA:
+            handle_rx_data(data, *tun, tun_name, assembly_map, hdr, payload_ptr, payload_len, src_rnti, dest_rnti, is_bs);
+            break;
+        default:
+            break;
         }
     }
 }
