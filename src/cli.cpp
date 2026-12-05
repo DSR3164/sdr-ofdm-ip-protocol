@@ -51,6 +51,12 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("t,tx", "Set TX frequency (Hz)", cxxopts::value<double>()->implicit_value("2230000000"))
     ("rg,rxgain", "Set RX Gain (dB)", cxxopts::value<float>()->default_value("25.0"))
     ("tg,txgain", "Set TX Gain (dB)", cxxopts::value<float>()->default_value("45.0"))
+    ("sample-rate", "SDR sample rate (Hz)", cxxopts::value<float>()->default_value("7680000"))
+    ("n-subcarriers", "Number of OFDM subcarriers", cxxopts::value<size_t>()->default_value("512"))
+    ("pilot-spacing", "Pilot subcarrier spacing", cxxopts::value<size_t>()->default_value("26"))
+    ("n-cp", "Cyclic prefix length", cxxopts::value<size_t>()->default_value("32"))
+    ("cfo", "Initial CFO offset", cxxopts::value<float>()->default_value("0.0"))
+    ("offset", "Timing offset", cxxopts::value<int>()->default_value("-2"))
     ("i,ip", "Set IP Adress", cxxopts::value<std::string>()->default_value("10.0.0.2"))
     ("log-level", "Log level for all (trace/debug/info/warn/error/critical)", cxxopts::value<std::string>()->default_value("info"))
     ("log-sdr", "Log level for SDR", cxxopts::value<std::string>())
@@ -113,8 +119,6 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("log-socket"))
         cfg.log.socket = parseLevel("socket", result["log-socket"].as<std::string>());
 
-    cfg.modulation = stringToModulation(result["modulation"].as<std::string>());
-
     const auto rate_str = result["rate"].as<std::string>();
     if (rate_str == "1/2")
         cfg.code_rate = CodeRate::R_1_2;
@@ -161,12 +165,18 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("info"))
         cfg.show_info = true;
 
+    cfg.dsp.sample_rate = result["sample-rate"].as<float>();
+    cfg.dsp.offset = result["offset"].as<int>();
+    cfg.dsp.ofdm_cfg.mod = stringToModulation(result["modulation"].as<std::string>());
+    cfg.dsp.ofdm_cfg.n_subcarriers = result["n-subcarriers"].as<size_t>();
+    cfg.dsp.ofdm_cfg.pilot_spacing = result["pilot-spacing"].as<size_t>();
+    cfg.dsp.ofdm_cfg.n_cp = result["n-cp"].as<size_t>();
+
     return cfg;
 }
 
 void set_cli_opts(SharedData &data, CliConfig &cfg)
 {
-    data.dsp.ofdm_cfg.mod = cfg.modulation;
     data.punct_cfg = make_punct_config(cfg.code_rate);
 
     logs::sdr.set_level(cfg.log.sdr);
@@ -191,7 +201,7 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
         data.sdr.set_tx_freq(2200e6);
         data.ip_addr = "10.0.0.2";
     }
-    logs::dsp.info("Set {} modulation", mod_to_string(cfg.modulation));
+    logs::dsp.info("Set {} modulation", mod_to_string(cfg.dsp.ofdm_cfg.mod));
 
     if (cfg.rx_freq)
         data.sdr.set_rx_freq(*cfg.rx_freq);
@@ -220,7 +230,7 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
     const size_t pilot_subs = grid.pilots().size();
     const size_t guard_sc = n_fft - active_sc;
 
-    const size_t bps = get_bits_per_symbol(cfg.modulation);
+    const size_t bps = get_bits_per_symbol(cfg.dsp.ofdm_cfg.mod);
     const float sample_rate = data.dsp.sample_rate;
     const float subcarrier_spacing_khz = (sample_rate / static_cast<float>(n_fft)) / 1000.0f;
     const float occupied_bw_mhz = (static_cast<float>(active_sc) * subcarrier_spacing_khz) / 1000.0f;
@@ -242,7 +252,7 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
     const size_t raw_payload_bytes = raw_payload_bits / 8;
 
     constexpr size_t overhead_bytes = sizeof(FrameHeader) + 2; // FrameHeader + CRC16
-    const size_t mtu = grid.calculate_tun_mtu(cfg.modulation, data.punct_cfg, overhead_bytes);
+    const size_t mtu = grid.calculate_tun_mtu(cfg.dsp.ofdm_cfg.mod, data.punct_cfg, overhead_bytes);
 
     const double raw_phy_bitrate_mbps = (static_cast<double>(bits_per_frame) * frames_per_sec) / 1e6;
     const double fec_phy_bitrate_mbps = (static_cast<double>(raw_payload_bits) * frames_per_sec) / 1e6;
@@ -278,7 +288,7 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
     row("Частота кадров", num(frames_per_sec, 2) + " кадр/с");
 
     section("Модуляция и кодирование");
-    row("Модуляция", mod_to_string(cfg.modulation), MAGENTA, "(" + std::to_string(bps) + " бит/симв.)");
+    row("Модуляция", mod_to_string(cfg.dsp.ofdm_cfg.mod), MAGENTA, "(" + std::to_string(bps) + " бит/симв.)");
     row("Скорость FEC", rate_name, MAGENTA, "puncturing " + std::to_string(data.punct_cfg.kept) + "/" + std::to_string(data.punct_cfg.period));
     row("Бит на кадр (сырых)", std::to_string(bits_per_frame));
     row("Байт после FEC", std::to_string(raw_payload_bytes));

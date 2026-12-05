@@ -258,8 +258,9 @@ struct SharedData {
         users_sockets_bytes.stop();
     }
 
-    SharedData(SDRConfig cfg = SDRConfig{})
-        : grid(dsp.ofdm_cfg),
+    SharedData(DSP dsp = DSP{}, SDRConfig cfg = SDRConfig{})
+        : dsp(dsp),
+          grid(dsp.ofdm_cfg),
           sdr(cfg, stop),
           dsp_sockets_raw(cfg.buffer_size * 2),
           dsp_sockets_symbols(cfg.buffer_size * 2)

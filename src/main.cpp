@@ -33,17 +33,18 @@ int main(int argc, char *argv[])
     auto cfg = parse_cli(argc, argv);
     if (!cfg)
         return 0;
+    auto config = cfg.value();
 
-    SharedData data;
-    set_cli_opts(data, *cfg);
+    SharedData data(config.dsp);
+    set_cli_opts(data, config);
 
     data.mtu = calculate_mtu(data);
     stop_ptr = &data.stop;
     data_ptr = &data;
 
-    if (cfg->show_info)
+    if (config.show_info)
     {
-        print_channel_info(*cfg, data);
+        print_channel_info(config, data);
         if (stop_ptr)
             stop_ptr->store(true);
         if (data_ptr)

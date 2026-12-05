@@ -33,7 +33,7 @@ struct LogConfig {
 };
 
 struct CliConfig {
-    Modulation modulation = Modulation::QAM64;
+    DSP dsp;
     CodeRate code_rate = CodeRate::R_3_4;
     std::optional<Node> node;
     std::optional<double> rx_freq;
