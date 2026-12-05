@@ -9,6 +9,7 @@ struct Buffers {
     DoubleBuffer<double> zc;
     DoubleBuffer<uint8_t> stats;
     DoubleBuffer<uint8_t> ip;
+    DoubleBuffer<uint8_t> users;
     DoubleBuffer<std::string> socket;
     DoubleBuffer<DLChannel> grid;
 
