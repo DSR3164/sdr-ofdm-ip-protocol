@@ -24,6 +24,7 @@ class Grid {
     static constexpr size_t SC_PER_RB = 12;
 
     void frame(std::vector<int16_t> &buffer);
+    void empty_frame(std::vector<int16_t> &buffer) const;
 
     [[nodiscard]] size_t n_fft() const noexcept { return n_fft_; }
     [[nodiscard]] size_t cp_len() const noexcept { return cp_len_; }
@@ -114,6 +115,12 @@ class Grid {
     {
         return { &samples_[sym * num_subcarriers_], num_subcarriers_ };
     }
+    [[nodiscard]] bool symbol_has_data(size_t sym) const noexcept
+    {
+        auto sym_map = get_symbol_map(sym);
+        return std::any_of(sym_map.begin(), sym_map.end(), [](DLChannel ch)
+                           { return ch == DLChannel::DATA || ch == DLChannel::CTRL; });
+    }
 
     template <typename Func>
     void for_each_sc(size_t sym, DLChannel target_type, Func &&callback)
@@ -156,6 +163,7 @@ class Grid {
     std::vector<std::vector<size_t>> pilots_by_sym_;
     std::vector<std::vector<size_t>> data_by_sym_;
     std::vector<std::complex<float>> zadoff_chu;
+    bool is_current_frame_has_allocations{ false };
     void build_tables_();
     void build_carrier_tables_();
 

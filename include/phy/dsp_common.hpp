@@ -15,24 +15,6 @@ constexpr auto tau = std::numbers::pi_v<float> * 2.0f;
 
 class Grid;
 
-[[nodiscard]] constexpr size_t get_bits_per_symbol(Modulation mod) noexcept
-{
-    switch (mod)
-    {
-    case Modulation::BPSK:
-        return 1;
-    case Modulation::QPSK:
-        return 2;
-    case Modulation::QAM16:
-        return 4;
-    case Modulation::QAM64:
-        return 6;
-    case Modulation::QAM256:
-        return 8;
-    }
-    return 0;
-}
-
 [[nodiscard]] constexpr std::complex<float> get_pilot(Modulation mod) noexcept
 {
     switch (mod)

@@ -238,6 +238,7 @@ struct SharedData {
     StatsHistory<60000> history;
     StatsSnapshot snap;
 
+    size_t mtu{ 0 };
     std::shared_ptr<TunDevice> tun;
     int tun_fd;
     std::string ip_addr;

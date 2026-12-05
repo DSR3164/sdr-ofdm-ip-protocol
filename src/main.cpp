@@ -4,6 +4,7 @@
 #include "phy/dsp.hpp"
 #include "phy/phy_layer.hpp"
 #include "ip/ip_layer.hpp"
+#include "ip/utils.hpp"
 #include "bridges.hpp"
 
 #include <atomic>
@@ -36,6 +37,7 @@ int main(int argc, char *argv[])
     SharedData data;
     set_cli_opts(data, *cfg);
 
+    data.mtu = calculate_mtu(data);
     stop_ptr = &data.stop;
     data_ptr = &data;
 

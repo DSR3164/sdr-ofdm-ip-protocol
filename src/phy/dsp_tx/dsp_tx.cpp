@@ -4,6 +4,7 @@
 #include "phy/dsp_tx/dsp_tx.hpp"
 #include "phy/resource_grid.hpp"
 #include "phy/scheduler.hpp"
+#include "phy/types.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -84,7 +85,7 @@ int run_dsp_tx(SharedData &data)
         }
 
         Allocation alloc{
-            .rnti = 0,
+            .rnti = DCIFields::broadcast_rnti,
             .rb_start = 0,
             .rb_count = 25,
             .sym_start = 2,
@@ -98,7 +99,7 @@ int run_dsp_tx(SharedData &data)
         grid.apply_allocations(allocs);
         grid.frame(buffer);
 
-        logs::dsp.debug("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
+        logs::dsp.trace("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
         data.sdr_dsp_tx.write(buffer);
         data.grid_map.write(grid.get_map());
         grid.reset();

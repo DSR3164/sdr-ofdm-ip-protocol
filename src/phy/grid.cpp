@@ -1,3 +1,4 @@
+#include "logger.hpp"
 #include "phy/dsp_common.hpp"
 #include "phy/dsp_rx/demodulator.hpp"
 #include "phy/dsp_tx/modulator.hpp"
@@ -15,20 +16,6 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <vector>
-
-struct DCIFields {
-    static constexpr M mod = M::QPSK;
-    static constexpr size_t riv_b = 16;
-    static constexpr size_t sliv_b = 7;
-    static constexpr size_t mod_b = 3;
-    static constexpr size_t bits_b = 15;
-    static constexpr size_t crc_bits = 16;
-    static constexpr size_t dci_payload_bits = riv_b + sliv_b + mod_b + bits_b;
-    static constexpr size_t total_bits = dci_payload_bits + crc_bits;
-    static constexpr size_t bps = get_bits_per_symbol(mod);
-    static constexpr size_t num_symbols = (total_bits + bps - 1) / bps;
-    static constexpr size_t padded_bits = num_symbols * bps;
-};
 
 size_t Grid::last_used_symbol() const
 {
@@ -58,6 +45,17 @@ Grid::rb_slice(std::span<const std::complex<float>> equalized, size_t rb_start, 
 
 void Grid::apply_allocations(std::span<Allocation> allocations)
 {
+    if (allocations.empty())
+    {
+        logs::dsp.trace("No allocations for current slot");
+        is_current_frame_has_allocations = false;
+        return;
+    }
+    else
+    {
+        logs::dsp.trace("Get {} allocations", allocations.size());
+    }
+
     for (auto &alloc : allocations)
     {
         auto result = apply_allocation(alloc);
@@ -72,18 +70,51 @@ void Grid::apply_allocations(std::span<Allocation> allocations)
 
         apply_dci(result.value());
     }
+    is_current_frame_has_allocations = true;
 };
+
+inline void write_symbol(const std::vector<std::complex<float>> &symbol, size_t cp, int16_t *dst)
+{
+    const size_t n = symbol.size();
+    size_t idx = 0;
+
+    for (size_t i = n - cp; i < n; ++i)
+    {
+        dst[idx++] = clip(symbol[i].real());
+        dst[idx++] = clip(symbol[i].imag());
+    }
+    for (size_t i = 0; i < n; ++i)
+    {
+        dst[idx++] = clip(symbol[i].real());
+        dst[idx++] = clip(symbol[i].imag());
+    }
+}
 
 void Grid::frame(std::vector<int16_t> &buffer)
 {
-    buffer.clear();
-    append_symbol(zadoff_chu, cp_len(), buffer);
-    for (size_t sym = 1; sym < last_used_symbol(); ++sym)
+    const size_t sym_stride = symbol_length() * 2;
+    buffer.assign(num_symbols_ * sym_stride, 0);
+
+    if (!is_current_frame_has_allocations)
+        return;
+
+    write_symbol(zadoff_chu, cp_len_, buffer.data());
+
+    for (size_t sym = 1; sym < num_symbols_; ++sym)
     {
+        if (!symbol_has_data(sym))
+            continue;
+
         render_symbol_to_ifft(sym, plan);
-        append_symbol(scaled_ifft_output(plan, active_count()), cp_len(), buffer);
+        write_symbol(scaled_ifft_output(plan, active_count()), cp_len_, buffer.data() + sym * sym_stride);
     }
-};
+}
+
+void Grid::empty_frame(std::vector<int16_t> &buffer) const
+{
+    const size_t total_int16 = 14 * (n_fft_ + cp_len()) * 2;
+    buffer.assign(total_int16, 0);
+}
 
 std::optional<DCI> Grid::apply_allocation(Allocation &alloc)
 {
@@ -96,6 +127,20 @@ std::optional<DCI> Grid::apply_allocation(Allocation &alloc)
     }
 
     const uint16_t bits = alloc.data_bits.size();
+
+    size_t free_re = 0;
+    for (size_t sym = alloc.sym_start; sym < alloc.sym_start + alloc.sym_count; ++sym)
+    {
+        for (size_t sc = alloc.rb_start * SC_PER_RB; sc < (alloc.rb_start + alloc.rb_count) * SC_PER_RB; ++sc)
+        {
+            if (type_at(sym, sc) == DLChannel::EMPTY_DATA)
+            {
+                ++free_re;
+            }
+        }
+    }
+    const size_t bits_used = free_re * get_bits_per_symbol(alloc.mod);
+    alloc.data_bits.resize(bits_used, 0);
 
     DCI dci{
         alloc.rnti,
@@ -178,12 +223,21 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
         if (bits.size() < DCIFields::total_bits)
             continue;
 
+        double energy = 0.0;
+        for (const auto &s : dci_symbols.subspan(n, DCIFields::num_symbols))
+            energy += std::norm(s);
+        energy /= DCIFields::num_symbols;
+
+        constexpr float MIN_DCI_ENERGY = 0.05f;
+        if (energy < MIN_DCI_ENERGY)
+            continue;
+
         descramble(bits);
         const std::vector<uint8_t> payload(bits.begin(), bits.begin() + DCIFields::dci_payload_bits);
         auto crc = calculateCRC16(payload);
         auto crc_broadcast = calculateCRC16(payload);
         xor_mask(crc, rnti);
-        xor_mask(crc_broadcast, static_cast<uint16_t>(0));
+        xor_mask(crc_broadcast, DCIFields::broadcast_rnti);
         const uint32_t expected = (static_cast<uint32_t>(crc[0]) << 8) | crc[1];
         const uint32_t broadcast = (static_cast<uint32_t>(crc_broadcast[0]) << 8) | crc_broadcast[1];
 
@@ -196,6 +250,12 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
 
         if ((rx_crc != expected) && (rx_crc != broadcast))
             continue;
+
+        logs::dsp.trace(
+            "DCI cand: n={}, rx_crc=0x{:04X}, exp=0x{:04X}, bc=0x{:04X}, "
+            "riv=0x{:04X}, sliv=0x{:02X}, mod={}, bits={}, bits.size()={}, energy={:.4f}",
+            n, rx_crc, expected, broadcast, riv, sliv, mod_val, bits_count, bits.size(), energy
+        );
 
         return DCI{ rnti, riv, sliv, static_cast<M>(mod_val), bits_count };
     }

@@ -32,7 +32,8 @@ int run_dsp_rx(SharedData &data)
     std::chrono::steady_clock::time_point end;
     auto clock = std::chrono::steady_clock::now();
     std::vector<uint8_t> bits(4000);
-    uint16_t rnti = 0;
+    const bool is_bs = data.ip_addr.ends_with(".1");
+    uint16_t rnti = is_bs ? 0 : 0xFFFF;
 
     std::chrono::nanoseconds duration{};
 
@@ -162,10 +163,11 @@ int run_dsp_rx(SharedData &data)
 
         ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
 
-        if (rnti == 0 && not data.ip_addr.ends_with(".1"))
+        const uint16_t new_rnti = is_bs ? 0 : data.my_rnti.load();
+        if (new_rnti != rnti)
         {
-            rnti = data.my_rnti.load();
-            logs::dsp.info("Get RNTI {}", rnti);
+            rnti = new_rnti;
+            logs::dsp.info("RNTI set to {}", rnti);
         }
 
         size_t data_sc = grid.data_subcarriers().size();

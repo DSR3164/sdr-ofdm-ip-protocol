@@ -360,7 +360,7 @@ void run_tun_tx(SharedData &data)
         logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_state.m_ue_token);
     }
 
-    const auto mtu = calculate_mtu(data);
+    const auto mtu = data.mtu;
     logs::tun.info("MTU: {}", mtu);
 
     if (mtu > 0)
