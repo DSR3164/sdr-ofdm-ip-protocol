@@ -56,7 +56,7 @@ inline void qam256_mapper_3gpp(const std::vector<uint8_t> &bits, std::vector<std
                          (1 - 2 * bits[8 * i + 0]) * (8 - (1 - 2 * bits[8 * i + 2]) * (4 - (1 - 2 * bits[8 * i + 4]) * (2 - (1 - 2 * bits[8 * i + 6])))),
                          (1 - 2 * bits[8 * i + 1]) * (8 - (1 - 2 * bits[8 * i + 3]) * (4 - (1 - 2 * bits[8 * i + 5]) * (2 - (1 - 2 * bits[8 * i + 7]))))
                      )
-                     / sqrt(170.0f);
+                     / std::sqrt(170.0f);
 }
 
 inline size_t pad_to_symbol(std::vector<uint8_t> &bits, size_t bps)
