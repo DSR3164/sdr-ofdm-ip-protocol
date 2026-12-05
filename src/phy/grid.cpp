@@ -170,8 +170,6 @@ std::optional<DCI> Grid::apply_allocation(Allocation &alloc)
                 sample_at(sym, sc) = symbols[sym_idx++];
                 type = DLChannel::DATA;
             }
-            else if (type == DLChannel::PILOT)
-                sample_at(sym, sc) = get_pilot(alloc.mod);
         }
     }
     return dci;
@@ -442,7 +440,7 @@ void Grid::reset()
             if (sc % pilot_spacing_ == 0 || sc == half - 1 || sc == half || sc == num_subcarriers_ - 1)
             {
                 row[sc] = DLChannel::PILOT;
-                samples[sc] = pilot;
+                samples[sc] = generate_pilot(sym, sc_to_fft(sc));
             }
         }
     }

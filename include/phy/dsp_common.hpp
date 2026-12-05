@@ -33,6 +33,19 @@ class Grid;
     return 1.0f;
 }
 
+inline std::complex<float> generate_pilot(size_t sym, size_t fft_k) noexcept
+{
+    uint64_t h = (static_cast<uint64_t>(sym) << 16) ^ fft_k;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    h ^= h >> 33;
+
+    constexpr float inv_sqrt2 = 0.7071067811865475f;
+    return { (h & 1) ? inv_sqrt2 : -inv_sqrt2, (h & 2) ? inv_sqrt2 : -inv_sqrt2 };
+}
+
 inline int16_t clip(float x)
 {
     return static_cast<int16_t>(std::clamp(x, -16384.0f, 16384.0f));

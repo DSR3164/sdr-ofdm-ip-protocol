@@ -40,6 +40,11 @@ class Grid {
         const size_t half = num_subcarriers_ / 2;
         return (sc < half) ? (1 + sc) : (n_fft_ - half + (sc - half));
     }
+    [[nodiscard]] size_t fft_to_sc(size_t k) const noexcept
+    {
+        const size_t half = num_subcarriers_ / 2;
+        return (k <= half) ? (k - 1) : (k - n_fft_ + num_subcarriers_);
+    }
 
     [[nodiscard]] size_t last_used_symbol() const;
     [[nodiscard]] size_t num_symbols() const noexcept { return num_symbols_; }
