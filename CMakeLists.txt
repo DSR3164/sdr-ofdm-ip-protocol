@@ -194,14 +194,15 @@ add_library(soip_core STATIC
   ${PROJECT_SOURCE_DIR}/src/ip/ip_nat.cpp
   ${PROJECT_SOURCE_DIR}/src/ip/utils.cpp
 
+  ${PROJECT_SOURCE_DIR}/src/phy/types.cpp
   ${PROJECT_SOURCE_DIR}/src/phy/phy_layer.cpp
   ${PROJECT_SOURCE_DIR}/src/phy/sdr.cpp
+  ${PROJECT_SOURCE_DIR}/src/phy/grid.cpp
   ${PROJECT_SOURCE_DIR}/src/phy/dsp_common.cpp
 
   ${PROJECT_SOURCE_DIR}/src/phy/dsp_rx/sync.cpp
   ${PROJECT_SOURCE_DIR}/src/phy/dsp_rx/dsp_rx.cpp
 
-  ${PROJECT_SOURCE_DIR}/src/phy/dsp_tx/transmitter.cpp
   ${PROJECT_SOURCE_DIR}/src/phy/dsp_tx/dsp_tx.cpp
 
   ${PROJECT_SOURCE_DIR}/src/sockets.cpp

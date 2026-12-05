@@ -1,6 +1,8 @@
 #pragma once
 
+#include "phy/grid.hpp"
 #include "phy/sdr.hpp"
+#include "phy/types.hpp"
 #include "ip/fec_codec.hpp"
 #include "ip/tun_layer.hpp"
 
@@ -8,50 +10,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
-
-enum class Modulation
-{
-    BPSK,
-    QPSK,
-    QAM16,
-    QAM64,
-};
-
-inline const std::string mod_to_string(Modulation mod)
-{
-    switch (mod)
-    {
-    case Modulation::BPSK:
-        return "BPSK";
-    case Modulation::QPSK:
-        return "QPSK";
-    case Modulation::QAM16:
-        return "QAM16";
-    case Modulation::QAM64:
-        return "QAM64";
-    default:
-        return "ERROR";
-    }
-}
-
-struct DSP {
-    float cfo = 0.0f;
-    int max_index = 0;
-    int offset = -2;
-    float sample_rate = 7.68e6f;
-    struct OFDMConfig {
-        Modulation mod = Modulation::QAM16;
-        size_t n_subcarriers = 512;
-        size_t pilot_spacing = 19;
-        size_t n_cp = 32;
-    } ofdm_cfg;
-};
 
 template <typename T>
 class DoubleBuffer {
@@ -245,17 +212,22 @@ struct SharedData {
     std::atomic<bool> stop{ false };
     std::atomic<bool> is_gui_run{ false };
 
-    SDR sdr;
     DSP dsp;
+    Grid grid;
+    SDR sdr;
 
     DoubleBuffer<uint8_t> ip_phy;
     DoubleBuffer<float> phy_ip;
+    DoubleBuffer<Allocation> l2_l1;
 
     DoubleBuffer<int16_t> sdr_dsp_tx;
     DoubleBuffer<int16_t> sdr_dsp_rx;
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;
+    DoubleBuffer<DLChannel> grid_map;
+    DoubleBuffer<double> corr;
+    DoubleBuffer<double> zc;
     DoubleBuffer<uint8_t> ip_sockets_bytes;
 
     StatsHistory<60000> history;
@@ -280,7 +252,8 @@ struct SharedData {
     }
 
     SharedData(SDRConfig cfg = SDRConfig{})
-        : sdr(cfg, stop),
+        : grid(dsp.ofdm_cfg),
+          sdr(cfg, stop),
           dsp_sockets_raw(cfg.buffer_size * 2),
           dsp_sockets_symbols(cfg.buffer_size * 2)
     {

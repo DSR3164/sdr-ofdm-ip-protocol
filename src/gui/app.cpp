@@ -14,6 +14,147 @@
 
 extern float lat;
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <imgui.h>
+#include <span>
+#include <string>
+
+namespace
+{
+    struct ChannelStyle {
+        ImU32 color;
+        const char *name;
+    };
+
+    ChannelStyle style_of(DLChannel t)
+    {
+        switch (t)
+        {
+        case DLChannel::EMPTY_DATA:
+            return { IM_COL32(60, 60, 60, 255), "свободно (данные)" };
+        case DLChannel::EMPTY_CTRL:
+            return { IM_COL32(90, 90, 90, 255), "свободно (ctrl)" };
+        case DLChannel::PILOT:
+            return { IM_COL32(230, 200, 70, 255), "пилот" };
+        case DLChannel::GUARD:
+            return { IM_COL32(30, 30, 30, 255), "guard" };
+        case DLChannel::DATA:
+            return { IM_COL32(150, 220, 40, 255), "данные" };
+        case DLChannel::CTRL:
+            return { IM_COL32(80, 210, 235, 255), "ctrl" };
+        case DLChannel::SS:
+            return { IM_COL32(170, 120, 240, 255), "синхро" };
+        }
+        return { IM_COL32(255, 0, 0, 255), "?" };
+    }
+
+    constexpr DLChannel kAllChannels[] = {
+        DLChannel::EMPTY_DATA, DLChannel::EMPTY_CTRL, DLChannel::PILOT, DLChannel::GUARD,
+        DLChannel::DATA, DLChannel::CTRL, DLChannel::SS
+    };
+} // namespace
+
+void draw_grid_map(std::span<const DLChannel> map, size_t num_symbols, size_t num_sc, GridMapView &view)
+{
+    if (num_symbols == 0 || num_sc == 0 || map.size() < num_symbols * num_sc)
+    {
+        ImGui::Text("Карта пуста или размер не совпадает: получено %zu, ожидалось %zu (%zu x %zu)", map.size(), num_symbols * num_sc, num_symbols, num_sc);
+        return;
+    }
+
+    ImGui::SetNextItemWidth(160);
+    ImGui::SliderFloat("ширина RE", &view.cell_w, 1.0f, 16.0f, "%.1f px");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160);
+    ImGui::SliderFloat("высота символа", &view.cell_h, 8.0f, 40.0f, "%.0f px");
+
+    constexpr float label_w = 30.0f;
+    constexpr float ruler_h = 16.0f;
+    static bool trac = false;
+
+    ImGui::SameLine();
+    const bool fit = ImGui::Button("Подогнать");
+    ImGui::SameLine();
+    ImGui::Checkbox("Auto", &trac);
+
+    if (fit || trac)
+    {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float style_pad = ImGui::GetStyle().WindowPadding.x * 2.0f + ImGui::GetStyle().ScrollbarSize;
+        const float w = (avail.x - label_w - style_pad) / static_cast<float>(num_sc);
+        const float h = (avail.y - ruler_h - ImGui::GetStyle().ScrollbarSize - 20.0f) / static_cast<float>(num_symbols);
+        view.cell_w = std::clamp(w, 1.0f, 16.0f);
+        view.cell_h = std::clamp(h, 8.0f, 40.0f);
+    }
+
+    for (size_t i = 0; i < std::size(kAllChannels); ++i)
+    {
+        const auto st = style_of(kAllChannels[i]);
+        if (i > 0)
+            ImGui::SameLine();
+        ImGui::ColorButton(("##leg" + std::to_string(i)).c_str(), ImGui::ColorConvertU32ToFloat4(st.color), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(12, 12));
+        ImGui::SameLine();
+        ImGui::TextUnformatted(st.name);
+    }
+
+    const float gap = (view.cell_w >= 3.0f) ? 1.0f : 0.0f;
+
+    ImGui::BeginChild("##gridmap", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar);
+
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float grid_x = origin.x + label_w;
+    const float grid_y = origin.y + ruler_h;
+
+    ImGui::Dummy(ImVec2(label_w + num_sc * view.cell_w, ruler_h + num_symbols * view.cell_h));
+
+    const ImVec2 clip_min = dl->GetClipRectMin();
+    const ImVec2 clip_max = dl->GetClipRectMax();
+    const size_t sc_first = static_cast<size_t>(std::max(0.0f, std::floor((clip_min.x - grid_x) / view.cell_w)));
+    const size_t sc_last = std::min(num_sc, static_cast<size_t>(std::max(0.0f, std::ceil((clip_max.x - grid_x) / view.cell_w))) + 1);
+
+    for (size_t sc = (sc_first / 10) * 10; sc < sc_last; sc += 10)
+    {
+        const float x = grid_x + sc * view.cell_w;
+        dl->AddLine(ImVec2(x, grid_y - 4), ImVec2(x, grid_y), IM_COL32(150, 150, 150, 255));
+        if (view.cell_w * 10 >= 28.0f || sc % 50 == 0)
+            dl->AddText(ImVec2(x + 2, origin.y), IM_COL32(150, 150, 150, 255), std::to_string(sc).c_str());
+    }
+
+    for (size_t sym = 0; sym < num_symbols; ++sym)
+    {
+        const float y = grid_y + sym * view.cell_h;
+        dl->AddText(ImVec2(origin.x, y + (view.cell_h - ImGui::GetTextLineHeight()) * 0.5f), IM_COL32(150, 150, 150, 255), std::to_string(sym).c_str());
+
+        for (size_t sc = sc_first; sc < sc_last; ++sc)
+        {
+            const float x = grid_x + sc * view.cell_w;
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + view.cell_w - gap, y + view.cell_h - 1.0f), style_of(map[sym * num_sc + sc]).color);
+        }
+    }
+
+    if (ImGui::IsWindowHovered())
+    {
+        const ImVec2 m = ImGui::GetMousePos();
+        const float fx = (m.x - grid_x) / view.cell_w;
+        const float fy = (m.y - grid_y) / view.cell_h;
+        if (fx >= 0 && fy >= 0)
+        {
+            const size_t sc = static_cast<size_t>(fx);
+            const size_t sym = static_cast<size_t>(fy);
+            if (sc < num_sc && sym < num_symbols)
+            {
+                dl->AddRect(ImVec2(grid_x + sc * view.cell_w, grid_y + sym * view.cell_h), ImVec2(grid_x + (sc + 1) * view.cell_w, grid_y + (sym + 1) * view.cell_h), IM_COL32(255, 255, 255, 255));
+                ImGui::SetTooltip("sym %zu, sc %zu\nRB %zu, offset %zu\n%s", sym, sc, sc / 12, sc % 12, style_of(map[sym * num_sc + sc]).name);
+            }
+        }
+    }
+
+    ImGui::EndChild();
+}
+
 App::App(const std::string &title, int width, int height)
 {
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER);
@@ -238,7 +379,14 @@ void App::begin_debug(Buffers &data)
     // Stats
     static StatsSnapshot snapshot{};
     static std::deque<StatsSnapshot> stats;
-    std::vector<uint8_t> raw_stats;
+    static std::vector<double> cp_corr(7680 * 2);
+    static std::vector<double> zc_corr(7680 * 2);
+    static std::vector<DLChannel> map(7680 * 2);
+    static std::vector<uint8_t> raw_stats;
+
+    data.corr.read(cp_corr);
+    data.zc.read(zc_corr);
+    data.grid.read(map);
 
     if (data.stats.read(raw_stats) == 0)
         if (raw_stats.size() == sizeof(StatsSnapshot))
@@ -251,6 +399,14 @@ void App::begin_debug(Buffers &data)
         }
 
     run_stats_plot(stats);
+
+    if (ImGui::Begin("Correlation"))
+        begin_plot_2d<double, double>("Correlation", "CP R", "ZC R", cp_corr, zc_corr);
+    ImGui::End();
+
+    if (ImGui::Begin("Grid Map"))
+        draw_grid_map(map, 14, 300, view);
+    ImGui::End();
 
     if (ImGui::Begin("Debug Panel"))
     {

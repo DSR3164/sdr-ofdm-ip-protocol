@@ -49,11 +49,34 @@ inline void qam64_mapper_3gpp(const std::vector<uint8_t> &bits, std::vector<std:
                      / std::sqrt(42.0f);
 }
 
+inline void qam256_mapper_3gpp(const std::vector<uint8_t> &bits, std::vector<std::complex<float>> &symbols)
+{
+    for (size_t i = 0; i < symbols.size(); ++i)
+        symbols[i] = std::complex<float>(
+                         (1 - 2 * bits[8 * i + 0]) * (8 - (1 - 2 * bits[8 * i + 2]) * (4 - (1 - 2 * bits[8 * i + 4]) * (2 - (1 - 2 * bits[8 * i + 6])))),
+                         (1 - 2 * bits[8 * i + 1]) * (8 - (1 - 2 * bits[8 * i + 3]) * (4 - (1 - 2 * bits[8 * i + 5]) * (2 - (1 - 2 * bits[8 * i + 7]))))
+                     )
+                     / std::sqrt(170.0f);
+}
+
+inline size_t pad_to_symbol(std::vector<uint8_t> &bits, size_t bps)
+{
+    if (bps == 0)
+        return 0;
+    const size_t rem = bits.size() % bps;
+    if (rem != 0)
+    {
+        bits.resize(bits.size() + (bps - rem), 0);
+        return (bps - rem);
+    }
+    return 0;
+}
+
 inline void modulate(Modulation mod, const std::vector<uint8_t> &bits, std::vector<std::complex<float>> &symbols)
 {
     const size_t bps = get_bits_per_symbol(mod);
     if (bps == 0 || bits.size() % bps != 0)
-        throw std::invalid_argument("Invalid modulation input");
+        logs::dsp.error("Invalid modulation input");
     symbols.resize(bits.size() / bps);
     switch (mod)
     {
@@ -68,6 +91,9 @@ inline void modulate(Modulation mod, const std::vector<uint8_t> &bits, std::vect
         break;
     case Modulation::QAM64:
         qam64_mapper_3gpp(bits, symbols);
+        break;
+    case Modulation::QAM256:
+        qam256_mapper_3gpp(bits, symbols);
         break;
     }
 }

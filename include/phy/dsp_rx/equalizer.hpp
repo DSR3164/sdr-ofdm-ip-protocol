@@ -2,6 +2,7 @@
 
 #include "common.hpp"
 #include "phy/dsp_common.hpp"
+#include "phy/grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,24 +10,26 @@
 #include <stdexcept>
 #include <vector>
 
-inline void ofdm_equalize(const std::vector<std::complex<float>> &input, std::vector<std::complex<float>> &output, const CarrierGrid &grid, Modulation mod, std::vector<std::complex<float>> &channel)
+inline void ofdm_equalize(size_t sym, const std::vector<std::complex<float>> &input, std::vector<std::complex<float>> &output, const Grid &grid, Modulation mod, std::vector<std::complex<float>> &channel)
 {
-    if (input.size() != grid.n)
-        throw std::invalid_argument("Equalizer input has the wrong FFT size");
+    if (input.size() != grid.n_fft())
+        logs::dsp.error("Equalizer input has the wrong FFT size");
 
-    channel.assign(grid.n, std::complex<float>{});
+    channel.assign(grid.n_fft(), std::complex<float>{});
     const std::complex<float> pilot = get_pilot(mod);
+    const auto &pilot_sc = grid.pilots();
+    const auto &data_sc = grid.data_subcarriers(sym);
 
     float maximum_power = 0.0f;
-    for (const size_t k : grid.pilots)
+    for (const size_t k : pilot_sc)
     {
         channel[k] = input[k] / pilot;
         maximum_power = std::max(maximum_power, std::norm(channel[k]));
     }
-    for (size_t p = 0; p + 1 < grid.pilots.size(); ++p)
+    for (size_t p = 0; p + 1 < pilot_sc.size(); ++p)
     {
-        const size_t k1 = grid.pilots[p];
-        const size_t k2 = grid.pilots[p + 1];
+        const size_t k1 = pilot_sc[p];
+        const size_t k2 = pilot_sc[p + 1];
         if (k1 <= grid.right_zone_end() && k2 >= grid.left_zone_start())
             continue;
 
@@ -45,9 +48,9 @@ inline void ofdm_equalize(const std::vector<std::complex<float>> &input, std::ve
 
     const float minimum_power = std::max(1e-20f, maximum_power * 1e-8f);
     output.clear();
-    output.reserve(grid.data.size());
+    output.reserve(data_sc.size());
 
-    for (const size_t k : grid.data)
+    for (const size_t k : data_sc)
     {
         std::complex<float> value{};
         if (std::norm(channel[k]) > minimum_power)

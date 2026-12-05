@@ -3,7 +3,23 @@
 #include "common.hpp"
 
 #include <cstdint>
+#include <span>
 #include <vector>
+
+template <std::unsigned_integral T, bool MSB_FIRST = true>
+void xor_mask(std::span<uint8_t> bytes, T mask)
+{
+    constexpr size_t num_bytes = sizeof(T);
+
+    if (bytes.size() < num_bytes)
+        throw std::invalid_argument("Byte buffer is smaller than mask width");
+
+    for (size_t i = 0; i < num_bytes; ++i)
+    {
+        const size_t shift = (MSB_FIRST ? (num_bytes - 1 - i) : i) * 8;
+        bytes[i] ^= static_cast<uint8_t>((mask >> shift) & 0xFF);
+    }
+}
 
 template <typename T>
 std::vector<uint8_t> byte_to_bits(const std::vector<T> &data, int16_t r)
@@ -38,4 +54,4 @@ std::vector<T> bits_to_bytes(const std::vector<uint8_t> &bits, int16_t r)
 }
 
 size_t calculate_mtu(const SharedData &data);
-void send_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t max_frame_bytes);
+void send_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t max_frame_bytes, size_t c = 8);
