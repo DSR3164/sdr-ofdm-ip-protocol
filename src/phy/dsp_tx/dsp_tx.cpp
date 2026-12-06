@@ -28,15 +28,15 @@ int run_dsp_tx(SharedData &data)
 
     while (!data.stop.load())
     {
-        data.l2_l1.read(allocation_map, true);
+        data.l2_l1.read(allocation_map);
         grid.apply_allocations(allocation_map);
+        data.grid_map.write(grid.get_map());
 
         grid.frame(buffer);
+        data.l2_l1.notify();
 
         logs::dsp.trace("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
         data.sdr_dsp_tx.write(buffer, true);
-        data.grid_map.write(grid.get_map());
-        grid.reset();
     }
 
     return 0;

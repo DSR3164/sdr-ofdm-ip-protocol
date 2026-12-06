@@ -108,6 +108,7 @@ void Grid::frame(std::vector<int16_t> &buffer)
         render_symbol_to_ifft(sym, plan);
         write_symbol(scaled_ifft_output(plan, active_count()), cp_len_, buffer.data() + sym * sym_stride);
     }
+    reset();
 }
 
 void Grid::empty_frame(std::vector<int16_t> &buffer) const
@@ -415,7 +416,6 @@ AllocStatus Grid::can_allocate(const Allocation &alloc) const
         }
     }
 
-    logs::dsp.debug("can_allocate, ds={}, bps={}, re_counter={}", ds, bps, re_counter);
     if (((ds + (bps - 1)) / bps) > re_counter)
         return AllocStatus::PAYLOAD_SIZE_MISMATCH;
 

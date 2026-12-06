@@ -236,7 +236,6 @@ int run_dsp_rx(SharedData &data)
 
         llr.resize(packet_bits);
 
-        logs::dsp.debug("RX equalized={} re, llr_after_demod={}", equalized.size(), llr.size());
         data.phy_ip.write(llr, true);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);

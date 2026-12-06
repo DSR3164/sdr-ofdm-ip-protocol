@@ -100,6 +100,10 @@ class DoubleBuffer {
     {
         return ready.load(std::memory_order_relaxed);
     }
+    void notify()
+    {
+        ready.notify_one();
+    }
     void stop()
     {
         stopped.store(true, std::memory_order_seq_cst);

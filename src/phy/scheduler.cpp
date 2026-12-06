@@ -1,16 +1,19 @@
 #include "common.hpp"
 #include "logger.hpp"
 #include "phy/dsp_common.hpp"
+#include "phy/grid.hpp"
 #include "phy/scheduler.hpp"
+#include "phy/types.hpp"
 #include "ip/scheduled_frame.hpp"
-#include "ip/tun_layer.hpp"
 #include "ip/tx_queue.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -142,17 +145,19 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, co
 
         for (auto &frame : pending_frames_)
         {
-            M modulation = frame.is_control_msg ? M::QAM64 : data.dsp.ofdm_cfg.mod;
+            M modulation = frame.is_control_msg ? M::QPSK : data.dsp.ofdm_cfg.mod;
+            if (frame.is_control_msg)
+                logs::scheduler.trace("Controla massege received, modulation {}", mod_to_string(modulation));
             size_t needed_rb = estimate_payload(frame.payload, available_rb_re_per_symbol, last_rb, modulation);
             if (needed_rb > n_rbs_)
             {
-                logs::scheduler.debug("Can't fit current RNTI[{}] payload into frame. RNTI payload[{}] need {} RB, when {} is maximum, discard RNTI[{}] payload", frame.rnti, frame.rnti, needed_rb, n_rbs_, frame.rnti);
+                logs::scheduler.debug("Can't fit current RNTI[{}] payload into frame. RNTI[{}] payload[{} bits] need {} RB, when {} is maximum, discard RNTI[{}] payload", frame.rnti, frame.rnti, frame.payload.size(), needed_rb, n_rbs_, frame.rnti);
                 continue;
             }
 
             if (needed_rb == 0)
             {
-                logs::scheduler.debug("Deffered current RNTI[{} frame. RNTI payload[{}] need {} RB, when {} is maximum", frame.rnti, frame.rnti, needed_rb, n_rbs_, frame.rnti);
+                logs::scheduler.trace("Deffered current RNTI[{}] frame. RNTI payload[{}] need {} RB, when {} is maximum", frame.rnti, frame.rnti, needed_rb, n_rbs_, frame.rnti);
                 deferred_frames_.emplace_back(std::move(frame));
                 continue;
             }
@@ -230,7 +235,10 @@ size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const st
     }
 
     if (needed_bits > total_capacity)
+    {
+        logs::scheduler.trace("needed_bits[{}] > total_capacity[{}]", needed_bits, total_capacity);
         return n_rbs_ + 1;
+    }
 
     return 0;
 }
@@ -238,9 +246,16 @@ size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const st
 void Scheduler::calc_total_grid_capacity(const std::vector<std::vector<RB>> &available_rb_re_per_symbol, Modulation mod)
 {
     total_capacity = 0;
+    int cnt_re = 0;
+    int cnt_rb = 0;
     for (const auto &symbol : available_rb_re_per_symbol)
         for (const auto &rb : symbol)
+        {
+            cnt_rb++;
+            cnt_re += rb.re;
             total_capacity += rb.re * get_bits_per_symbol(mod);
+        }
+    logs::scheduler.trace("total_capacity: {}, re: {}, rb: {}", total_capacity, cnt_re, cnt_rb);
 }
 
 size_t Scheduler::user_count() const
@@ -265,7 +280,6 @@ int run_scheduler(SharedData &data)
         auto available_rb_re_per_symbol = data.grid.available_rb_re_per_symbol();
         allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
         data.l2_l1.write(allocation_map, true);
-        logs::scheduler.trace("Allocation map ready and written");
     }
     return 0;
 }
