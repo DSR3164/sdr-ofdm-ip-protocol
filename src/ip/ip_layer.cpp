@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "sockets.hpp"
+#include "phy/dsp_common.hpp"
 #include "ip/crc.hpp"
 #include "ip/fec_codec.hpp"
 #include "ip/ip_layer.hpp"
@@ -504,7 +505,8 @@ void run_tun_rx(SharedData &data)
     while (!data.stop.load())
     {
         data.phy_ip.read(llr, true);
-        if (llr.empty())
+
+        if (llr.size() < sizeof(FrameHeader) * 8)
             continue;
 
         auto t_start = std::chrono::steady_clock::now();

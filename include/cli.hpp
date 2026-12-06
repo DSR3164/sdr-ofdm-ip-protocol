@@ -40,8 +40,11 @@ struct CliConfig {
     std::optional<float> tx_gain;
     std::optional<std::string> ip;
     LogConfig log;
+    bool show_info = false;
 };
 
 std::optional<CliConfig> parse_cli(int argc, char *argv[]);
+
+void print_channel_info(const CliConfig &cfg, const SharedData &data);
 
 void set_cli_opts(SharedData &data, CliConfig &cfg);

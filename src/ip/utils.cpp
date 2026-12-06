@@ -1,4 +1,3 @@
-#include "phy/dsp_common.hpp"
 #include "ip/ip_layer.hpp"
 #include "ip/utils.hpp"
 
@@ -6,30 +5,13 @@
 
 size_t calculate_mtu(const SharedData &data)
 {
-    CarrierGrid grid(data.dsp.ofdm_cfg);
-    const size_t data_subs = grid.data.size();
-    const auto mod_type = data.dsp.ofdm_cfg.mod;
-    const size_t bps = get_bits_per_symbol(mod_type);
-
-    constexpr size_t num_ofdm_symbols = 10;
-    const size_t bits_per_frame = data_subs * bps * num_ofdm_symbols;
-
-    const size_t raw_payload_bits = (bits_per_frame * data.punct_cfg.period) / (n * data.punct_cfg.kept);
-    const size_t raw_payload_bytes = raw_payload_bits / 8;
-
+    auto &grid = data.grid;
     const size_t overhead_bytes = sizeof(FrameHeader) + 4;
-    if (raw_payload_bytes <= overhead_bytes)
-        return 0;
+    const size_t mtu = grid.calculate_tun_mtu(data.dsp.ofdm_cfg.mod, data.punct_cfg, overhead_bytes);
 
-    int result = static_cast<int>(raw_payload_bytes - overhead_bytes);
+    logs::tun.debug("MTU debug: data_subs={}, ps={}, mod={}, mtu={}", grid.data_subcarriers().size(), grid.pilot_spacing(), static_cast<int>(data.dsp.ofdm_cfg.mod), mtu);
 
-    int aligned = result & ~7;
-    if (aligned < 16 && result >= 16)
-        aligned = result;
-
-    logs::tun.debug("MTU debug: data_subs={}, ps={}, mod={}, mtu={}", data_subs, grid.spacing, static_cast<int>(mod_type), aligned);
-
-    return static_cast<size_t>(std::max(0, aligned));
+    return mtu;
 }
 
 std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame)
