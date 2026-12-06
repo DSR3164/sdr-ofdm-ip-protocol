@@ -14,8 +14,8 @@ struct Buffers {
     DoubleBuffer<DLChannel> grid;
 
     Buffers(int size1 = 3840, int size2 = 3840)
-        : sdr_raw(size1),
-          dsp(size2)
+        : sdr_raw("", size1),
+          dsp("", size2)
     {
     }
 };

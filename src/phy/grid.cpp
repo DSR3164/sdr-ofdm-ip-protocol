@@ -415,6 +415,7 @@ AllocStatus Grid::can_allocate(const Allocation &alloc) const
         }
     }
 
+    logs::dsp.debug("can_allocate, ds={}, bps={}, re_counter={}", ds, bps, re_counter);
     if (((ds + (bps - 1)) / bps) > re_counter)
         return AllocStatus::PAYLOAD_SIZE_MISMATCH;
 

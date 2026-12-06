@@ -230,7 +230,7 @@ namespace
         ack_payload.gateway = inet_addr("10.0.0.1");
 
         auto ack_bytes = pack_control_payload(ack_payload);
-        auto ack_frame = build_l2_frame(FrameType::JOIN_ACK, BS_RNTI, UNASSIGNED_RNTI, 0, 0, ack_bytes.data(), ack_bytes.size());
+        auto ack_frame = build_l2_frame(FrameType::JOIN_ACK, BS_RNTI, assigned_rnti, 0, 0, ack_bytes.data(), ack_bytes.size());
         g_state.enqueue_ctrl_frame(std::move(ack_frame));
     }
 
@@ -407,7 +407,6 @@ void run_tun_tx(SharedData &data)
                 memcpy(frame.data() + sizeof(FrameHeader), p_bytes.data(), p_bytes.size());
 
                 auto bits = encode_phy_frame(data, frame, current_bps);
-                send_phy_frame(data, bits);
                 data.tx_queue.push({ BS_RNTI, true, std::move(bits) }, true);
             }
 
@@ -419,7 +418,6 @@ void run_tun_tx(SharedData &data)
         if (!ctrl_frame.empty())
         {
             auto bits = encode_phy_frame(data, ctrl_frame, current_bps);
-            send_phy_frame(data, bits);
             data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
 
             continue;
@@ -492,8 +490,7 @@ void run_tun_tx(SharedData &data)
                     frame.insert(frame.end(), payload.begin() + offset, payload.begin() + offset + chunk_size);
 
                     auto bits = encode_phy_frame(data, frame, current_bps);
-                    send_phy_frame(data, bits);
-                    pkt_frames.push_back({ my_rnti, false, std::move(bits) });
+                    pkt_frames.push_back({ target_dest_rnti, false, std::move(bits) });
                     offset += chunk_size;
                 }
 

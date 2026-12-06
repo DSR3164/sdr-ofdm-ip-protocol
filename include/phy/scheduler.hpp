@@ -27,7 +27,7 @@ class Scheduler {
     void clear_users();
 
     bool get_pending_frames(SharedData &data);
-    size_t estimate_payload(const std::vector<uint8_t> &payload, const std::vector<std::vector<RB>> &available_rb_re_per_symbol, const size_t last_rb);
+    size_t estimate_payload(const std::vector<uint8_t> &payload, const std::vector<std::vector<RB>> &available_rb_re_per_symbol, const size_t last_rb, Modulation mod);
     size_t sequential_scheduling(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol);
     std::vector<Allocation> scheduler_output(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol);
     void calc_total_grid_capacity(const std::vector<std::vector<RB>> &available_rb_re_per_symbol, Modulation mod);
@@ -47,3 +47,5 @@ class Scheduler {
 
     size_t next_user_ = 0;
 };
+
+int run_scheduler(SharedData &data);

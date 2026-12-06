@@ -24,7 +24,8 @@
 template <typename T>
 class DoubleBuffer {
   public:
-    DoubleBuffer(size_t reserve_size = 1920 * 2)
+    DoubleBuffer(std::string name = "", size_t reserve_size = 1920 * 2)
+        : buffer_name(name)
     {
         buff[0].resize(reserve_size);
         buff[1].resize(reserve_size);
@@ -58,6 +59,7 @@ class DoubleBuffer {
             if (stopped.load())
                 return -1;
         }
+        bool was_unread = ready.load(std::memory_order_acquire);
         int wi = write_index.load(std::memory_order_relaxed);
         buff[wi] = buffer;
         read_index.store(wi, std::memory_order_relaxed);
@@ -65,6 +67,8 @@ class DoubleBuffer {
         ready.store(true, std::memory_order_release);
         if (blocking)
             ready.notify_one();
+        if (was_unread && !buffer_name.empty())
+            logs::main.debug("[{}] overwriting data detected", fmt::format(fmt::fg(fmt::color::red), "{}", buffer_name));
         return 0;
     }
     std::vector<T> &get_write_buffer()
@@ -81,12 +85,15 @@ class DoubleBuffer {
             if (stopped.load())
                 return -1;
         }
+        bool was_unread = ready.load(std::memory_order_acquire);
         int wi = write_index.load(std::memory_order_relaxed);
         read_index.store(wi, std::memory_order_relaxed);
         write_index.store(wi ^ 1, std::memory_order_relaxed);
         ready.store(true, std::memory_order_release);
         if (blocking)
             ready.notify_one();
+        if (was_unread && !buffer_name.empty())
+            logs::main.warn("[{}] overwriting data detected", buffer_name);
         return 0;
     }
     bool is_ready() const
@@ -107,6 +114,7 @@ class DoubleBuffer {
     std::atomic<int> read_index{ 1 };
     std::atomic<bool> ready{ false };
     std::atomic<bool> stopped{ false };
+    std::string buffer_name;
 };
 
 struct StatsSummary {
@@ -218,14 +226,13 @@ struct SharedData {
     Grid grid;
     SDR sdr;
 
-    DoubleBuffer<uint8_t> ip_phy;
-    DoubleBuffer<float> phy_ip;
-    DoubleBuffer<Allocation> l2_l1;
+    DoubleBuffer<uint8_t> ip_phy{ "data_ip_phy" };
+    DoubleBuffer<float> phy_ip{ "data_phy_ip" };
+    DoubleBuffer<int16_t> sdr_dsp_tx{ "data_sdr_dsp_tx" };
+    DoubleBuffer<int16_t> sdr_dsp_rx{ "data_sdr_dsp_rx" };
 
+    DoubleBuffer<Allocation> l2_l1{ "data_l2_l1" };
     TxQueue tx_queue{ 16, std::chrono::microseconds(500), 512 };
-
-    DoubleBuffer<int16_t> sdr_dsp_tx;
-    DoubleBuffer<int16_t> sdr_dsp_rx;
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;
@@ -248,6 +255,7 @@ struct SharedData {
 
     void stop_all_buffers()
     {
+        l2_l1.stop();
         ip_phy.stop();
         phy_ip.stop();
         sdr_dsp_tx.stop();
@@ -274,8 +282,8 @@ struct SharedData {
         : dsp(dsp),
           grid(this->dsp.ofdm_cfg),
           sdr(cfg, stop),
-          dsp_sockets_raw(cfg.buffer_size * 2),
-          dsp_sockets_symbols(cfg.buffer_size * 2)
+          dsp_sockets_raw("", cfg.buffer_size * 2),
+          dsp_sockets_symbols("", cfg.buffer_size * 2)
     {
     }
 
