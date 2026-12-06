@@ -60,9 +60,12 @@ int run_dsp_rx(SharedData &data)
     std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
     std::vector<float> llr;
     const int zc_len = static_cast<int>(zadoff_chu.size());
+    int pending_zc_idx = -1;
+    int cp_idx = -1;
+    int coarse = -1;
+    int zc_idx = -1;
 
     std::vector<std::complex<float>> channel_est;
-
     const float *zptr = reinterpret_cast<const float *>(zadoff_chu.data());
     for (size_t n = 0; n < zadoff_chu.size() * 2; ++n)
         zc_energy += zptr[n] * zptr[n];
@@ -111,9 +114,17 @@ int run_dsp_rx(SharedData &data)
         start = std::chrono::steady_clock::now();
         std::atomic_signal_fence(std::memory_order_seq_cst);
 
-        auto cp_idx = ofdm_cp_corr(for_processing, N, CP, corr);
-        auto coarse = coarse_cfo(for_processing, cp_idx, N, CP, data.sdr.get_sample_rate());
-        int zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
+        if (pending_zc_idx < 0)
+        {
+            cp_idx = ofdm_cp_corr(for_processing, N, CP, corr);
+            coarse = coarse_cfo(for_processing, cp_idx, N, CP, data.sdr.get_sample_rate());
+            zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
+        }
+        else
+        {
+            zc_idx = pending_zc_idx;
+            pending_zc_idx = -1;
+        }
 
         data.snap.cp_found = false;
         data.snap.zc_found = (zc_idx > 0);
@@ -121,12 +132,16 @@ int run_dsp_rx(SharedData &data)
         data.snap.zc_pos = zc_idx;
 
         const size_t zc_end = zc_idx + zc_len;
-        const size_t needed_after_zc = 10 * (N + CP);
+        const size_t needed_after_zc = 13 * (N + CP);
         const size_t total_len = for_processing.size();
 
-        if (zc_idx < 0 || zc_idx >= boundary || zc_end + needed_after_zc > total_len)
+        if (zc_end + needed_after_zc > total_len)
+            pending_zc_idx = zc_idx - buff_size;
+
+        if (zc_idx < 0 || zc_idx >= boundary || pending_zc_idx >= 0)
         {
-            raw_a = std::move(raw_b);
+            if (zc_end + needed_after_zc > total_len)
+                raw_a = std::move(raw_b);
             raw_b.resize(buff_size);
             continue;
         }

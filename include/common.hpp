@@ -258,12 +258,29 @@ struct SharedData {
         users_sockets_bytes.stop();
     }
 
-    SharedData(DSP dsp = DSP{}, SDRConfig cfg = SDRConfig{})
+    static SDRConfig sync_cfg(SDRConfig cfg, const DSP &dsp) noexcept
+    {
+        if (cfg.sample_rate != dsp.sample_rate)
+        {
+            cfg.sample_rate = dsp.sample_rate;
+            cfg.buffer_size = static_cast<int>(cfg.sample_rate / 1e3f);
+            cfg.tx_bandwidth = cfg.sample_rate;
+            cfg.rx_bandwidth = cfg.sample_rate;
+        }
+        return cfg;
+    }
+
+    SharedData(DSP dsp, SDRConfig cfg, int /*tag*/)
         : dsp(dsp),
-          grid(dsp.ofdm_cfg),
+          grid(this->dsp.ofdm_cfg),
           sdr(cfg, stop),
           dsp_sockets_raw(cfg.buffer_size * 2),
           dsp_sockets_symbols(cfg.buffer_size * 2)
+    {
+    }
+
+    explicit SharedData(DSP dsp = DSP{}, SDRConfig cfg = SDRConfig{})
+        : SharedData(dsp, sync_cfg(cfg, dsp), 0)
     {
     }
 };

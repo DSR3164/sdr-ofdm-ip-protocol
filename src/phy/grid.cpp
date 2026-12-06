@@ -255,7 +255,23 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
             n, rx_crc, expected, broadcast, riv, sliv, mod_val, bits_count, bits.size(), energy
         );
 
-        return DCI{ rnti, riv, sliv, static_cast<M>(mod_val), bits_count };
+        const size_t N = num_rbs();
+        if (riv >= N * (N + 1) / 2)
+            continue;
+
+        const auto m = static_cast<M>(mod_val);
+        if (m != M::QPSK && m != M::QAM16 && m != M::QAM64 && m != M::QAM256)
+            continue;
+
+        const auto [sym_start, sym_count] = decode_sliv(sliv);
+        if (sym_count == 0 || sym_start < num_ctrl_symbols() || sym_start + sym_count > num_symbols())
+            continue;
+
+        const size_t max_bits = data_subcarriers().size() * num_data_symbols() * get_bits_per_symbol(m);
+        if (bits_count == 0 || bits_count > max_bits)
+            continue;
+
+        return DCI{ rnti, riv, sliv, m, bits_count };
     }
     return std::nullopt;
 }
