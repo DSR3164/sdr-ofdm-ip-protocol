@@ -3,6 +3,7 @@
 #include "sockets.hpp"
 #include "phy/dsp.hpp"
 #include "phy/phy_layer.hpp"
+#include "phy/scheduler.hpp"
 #include "ip/ip_layer.hpp"
 #include "ip/utils.hpp"
 #include "bridges.hpp"
@@ -73,6 +74,7 @@ int main(int argc, char *argv[])
     ThreadJoiner rx_thread{ "tun_rx", std::jthread(run_tun_rx, std::ref(data)), "main" };
     ThreadJoiner sdr_rx{ "sdr_rx", std::jthread(run_sdr_rx, std::ref(data)), "main" };
 
+    ThreadJoiner scheduler{ "scheduler", std::jthread(run_scheduler, std::ref(data)), "main" };
     ThreadJoiner sdr_tx{ "sdr_tx", std::jthread(run_sdr_tx, std::ref(data)), "main" };
     ThreadJoiner dsp_tx{ "dsp_tx", std::jthread(run_dsp_tx, std::ref(data)), "main" };
     ThreadJoiner dsp_rx{ "dsp_rx", std::jthread(run_dsp_rx, std::ref(data)), "main" };

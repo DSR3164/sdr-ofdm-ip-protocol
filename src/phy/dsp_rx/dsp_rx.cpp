@@ -89,26 +89,15 @@ int run_dsp_rx(SharedData &data)
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    // Scheduler input data
-    std::vector<Allocation> allocation_map;
-    size_t num_rb = grid.num_rbs();
-    size_t num_fft = grid.n_fft();
-    size_t num_data = grid.data_subcarriers().size();
-    auto available_rb_re_per_symbol = grid.available_rb_re_per_symbol();
-    Scheduler scheduler(num_rb, num_data);
-    ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
-
     while (!data.stop.load())
     {
-        allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
-        data.l2_l1.read(allocation_map, false);
-
         data.sdr_dsp_rx.read(temp_b, true);
         convert(temp_b, raw_b);
 
         for_processing.clear();
         for_processing.insert(for_processing.end(), raw_a.begin(), raw_a.end());
         for_processing.insert(for_processing.end(), raw_b.begin(), raw_b.end());
+        data.dsp_sockets_raw.write(for_processing);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         start = std::chrono::steady_clock::now();
@@ -194,7 +183,6 @@ int run_dsp_rx(SharedData &data)
             skip();
             continue;
         }
-        data.dsp_sockets_raw.write(for_processing);
 
         auto &dci = dci_candidate.value();
         auto mod = dci.mod;
