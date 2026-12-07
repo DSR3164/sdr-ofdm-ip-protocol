@@ -47,7 +47,7 @@ concurrency:
 jobs:
   sdr-benchmark:
     name: SDR Over-The-Air Performance Tests
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/uhd'
     runs-on: [self-hosted, sdr]
 
     steps:
