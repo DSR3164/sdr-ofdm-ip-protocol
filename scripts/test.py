@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Сценарии тестов SDR-линка (два узла в ns0/ns1).
+
+    ./scripts/soip_test.py speed [-m QAM256] [--duration 10] [--bitrate 20M]
+    ./scripts/soip_test.py ping  [-m QAM256] [--count 200] [--sizes 56 600 1400]
+
+Сам перезапускается через sudo. Парсеры результатов остаются отдельными
+(parse_speed_test.py, parse_ping_test.py): их можно запускать на сохранённых логах.
+"""
+import argparse
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import overload
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+from soiplib.term import restore_tty  # noqa: E402
+
+DEVNULL = subprocess.DEVNULL
+
+
+@overload
+def env(key: str, default: str) -> str: ...
+@overload
+def env(key: str, default: None = None) -> str | None: ...
+
+def env(key: str, default: str | None = None) -> str | None:
+    return os.getenv(key, default)
+
+
+MODULATION_LIMITS = {
+    "QAM256": 19.5,
+    "QAM64": 14.5,
+    "QAM16": 9.5,
+    "QPSK": 4.5,
+}
+
+def modulation_limits(modulation):
+    peak = MODULATION_LIMITS.get(modulation.upper())
+
+    if peak is None:
+        raise ValueError(f"Неизвестная модуляция: {modulation}")
+
+    return peak - 1.0, peak + 0.5, peak + 2
+
+class TestError(Exception):
+    pass
+
+def ip_netns_exec(ns, *cmd):
+    if (ns != ""):
+        return ["ip", "netns", "exec", ns, *cmd]
+    return [*cmd]
+
+
+def dump(path, title, tail=200):
+    print(f"=== {title} (последние {tail} строк, полный лог: {path}) ===")
+    try:
+        lines = Path(path).read_text(errors="replace").splitlines()
+        print("\n".join(lines[-tail:]))
+    except OSError:
+        pass
+
+
+class Node:
+    def __init__(self, name, ns, log, soip, modulation, extra_args):
+        self.name, self.ns, self.log = name, ns, log
+        self.cmd = ip_netns_exec(
+            ns, "stdbuf", "-o0", "-e0", str(soip), "-n", name, "-m", modulation, *shlex.split(extra_args)
+        )
+        self.proc: subprocess.Popen[bytes] | None = None
+        self._log_f = None
+
+    @property
+    def pid(self) -> int | None:
+        return self.proc.pid if self.proc is not None else None
+
+    def start(self):
+        self._log_f = open(self.log, "wb")
+        self.proc = subprocess.Popen(
+            self.cmd, stdin=DEVNULL, stdout=self._log_f, stderr=subprocess.STDOUT, start_new_session=True
+        )
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def exit_info(self):
+        if self.proc is None:
+            return "not started"
+        rc = self.proc.returncode
+        if rc is not None and rc < 0:
+            return f"rc={rc} ({signal.Signals(-rc).name})"
+        return f"rc={rc}"
+
+    def stop(self, timeout=5.0):
+        if self.proc is None:
+            return
+        if self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGINT)
+                self.proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+            except ProcessLookupError:
+                pass
+        if self._log_f:
+            self._log_f.close()
+            self._log_f = None
+
+
+def stop_stale():
+    print("=== 1. Очистка старых процессов ===")
+    subprocess.run(["killall", "-2", "soip", "iperf3"], stderr=DEVNULL)
+    for _ in range(25):
+        if subprocess.run(["pgrep", "-x", "soip"], stdout=DEVNULL).returncode != 0:
+            return
+        time.sleep(0.2)
+    subprocess.run(["killall", "-9", "soip"], stderr=DEVNULL)
+    time.sleep(0.5)
+
+
+def ensure_netns(*names):
+    out = subprocess.run(["ip", "netns", "list"], capture_output=True, text=True).stdout
+    existing = {line.split()[0] for line in out.splitlines() if line.strip()}
+    for ns in names:
+        if ns not in existing and ns != "":
+            print(f"Создание сетевого пространства {ns}...")
+            subprocess.run(["ip", "netns", "add", ns], check=True)
+            subprocess.run(ip_netns_exec(ns, "ip", "link", "set", "lo", "up"), check=True)
+
+
+def wait_link(nodes, args, timeout=30):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        for n in nodes:
+            if not n.alive():
+                dump(n.log, f"Лог Node {n.name}")
+                raise TestError(f"Node {n.name} упал во время ожидания линка ({n.exit_info()})")
+        r = subprocess.run(
+            ip_netns_exec(args.ns_b, "ping", "-n", "-c", "1", "-W", "1", args.target),
+            stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL,
+        )
+        if r.returncode == 0:
+            print(f"Линк синхронизирован ({time.monotonic() - t0:.0f} сек).")
+            return
+        time.sleep(1)
+    for n in nodes:
+        dump(n.log, f"Лог Node {n.name}")
+    raise TestError(f"таймаут синхронизации линка ({args.target} недоступен из {args.ns_b})")
+
+
+def run_speed(args, tmp):
+    print(f"=== 3. Запуск iperf3 сервера в {args.ns_a} ===")
+    with open(tmp / "iperf_server_ci.log", "wb") as sl:
+        server = subprocess.Popen(
+            ip_netns_exec(args.ns_a, "iperf3", "-s", "-1"),
+            stdin=DEVNULL, stdout=sl, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+    time.sleep(2)
+
+    print(f"=== 4. Запуск теста iperf3 ({args.ns_b} -> {args.ns_a}, {args.duration}c, {args.bitrate}) ===")
+    cmd = ip_netns_exec(
+        args.ns_b, "iperf3", "-c", args.target, "-u", "-b", args.bitrate,
+        "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
+    )
+    try:
+        with open(tmp / "iperf_client_ci.json", "wb") as jo, open(tmp / "iperf_client_ci.err", "wb") as eo:
+            subprocess.run(cmd, stdin=DEVNULL, stdout=jo, stderr=eo, timeout=args.duration + 10)
+    except subprocess.TimeoutExpired:
+        print("⚠ iperf3 не завершился за таймаут, результат может быть неполным")
+    finally:
+        if server.poll() is None:
+            server.terminate()
+
+
+def run_ping(args, tmp):
+    print("=== 3. Прогрев (5 пакетов) ===")
+    subprocess.run(
+        ip_netns_exec(args.ns_b, "ping", "-n", "-c", "5", "-W", str(args.wait), args.target),
+        stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL,
+    )
+
+    timeout = args.count * args.interval + args.wait + 10
+    sizes = [int(s) for s in args.sizes]
+    print(f"=== 4. Ping {args.ns_b} -> {args.target}: {args.count} пакетов, интервал {args.interval} с, размеры: {sizes} ===")
+    for size in sizes:
+        print(f"  размер {size} байт...")
+        cmd = ip_netns_exec(
+            args.ns_b, "ping", "-n", "-c", str(args.count), "-i", str(args.interval),
+            "-s", str(size), "-W", str(args.wait), args.target,
+        )
+        with open(tmp / f"ping_{size}.log", "wb") as f:
+            try:
+                r = subprocess.run(cmd, stdin=DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=timeout)
+                print(f"  ping rc={r.returncode}")  # rc=1 при потерях - это нормально
+            except subprocess.TimeoutExpired:
+                print("  ping: таймаут, лог неполный")
+
+
+def run_parser(args, tmp, b_log):
+    if args.cmd == "speed":
+        cmd = [
+            sys.executable, str(SCRIPT_DIR / "parse_speed_test.py"),
+            "--json", str(tmp / "iperf_client_ci.json"),
+            "--log-b", str(b_log),
+            "--min-speed", str(args.min_speed),
+            "--max-loss", str(args.max_loss),
+            "--channel-cap", str(args.channel_cap),
+            "--target-bitrate", args.bitrate,
+            "--restore-tty",
+        ]
+    else:
+        cmd = [
+            sys.executable, str(SCRIPT_DIR / "parse_ping_test.py"),
+            "--dir", str(tmp),
+            "--count", str(args.count),
+            "--interval", str(args.interval),
+            "--max-loss", str(args.max_loss),
+            "--restore-tty",
+        ]
+    return subprocess.run(cmd).returncode
+
+
+def parse_args():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-m", "--modulation", default=env("MODULATION", "QAM64"))
+    common.add_argument("--ns-a", default="")
+    common.add_argument("--ns-b", default="ns1")
+    common.add_argument("--target", default="10.0.0.1")
+
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("speed", parents=[common])
+    s.add_argument("--duration", type=int, default=int(env("TEST_DURATION", "10")))
+    s.add_argument("--bitrate", default=env("TEST_BITRATE", "25M"))
+    s.add_argument("--min-speed", type=float)
+    s.add_argument("--channel-cap", type=float)
+    s.add_argument("--max-loss", type=float, default=float(env("MAX_PACKET_LOSS", "45.0")))
+    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp trace --log-tun trace"))
+
+    g = sub.add_parser("ping", parents=[common])
+    g.add_argument("--count", type=int, default=int(env("PING_COUNT", "1000")))
+    g.add_argument("--interval", type=float, default=float(env("PING_INTERVAL", "0.05")))
+    g.add_argument("--sizes", nargs="+", default=env("PING_SIZES", "56 600 1400").split())
+    g.add_argument("--wait", type=float, default=float(env("PING_WAIT", "0.05")))
+    g.add_argument("--max-loss", type=float, default=float(env("MAX_PACKET_LOSS", "5.0")))
+    g.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp debug --log-tun debug"))
+
+    return p.parse_args()
+
+
+def main():
+    args = parse_args()
+    
+    if os.geteuid() != 0:
+        os.execvp("sudo", ["sudo", "-E", sys.executable, *sys.argv])
+
+    if args.cmd == "speed":
+        default_min, default_cap, target_speed = modulation_limits(args.modulation)
+
+        if args.min_speed is None:
+            args.min_speed = float(env("MIN_SPEED_MBPS", str(default_min)))
+
+        if args.channel_cap is None:
+            args.channel_cap = float(env("MAX_PHYSICAL_MBPS", str(default_cap)))
+
+        args.bitrate = f"{float(env('TEST_BITRATE', str(target_speed)))}M"
+
+    soip = Path(env("BUILD_DIR", str(SCRIPT_DIR.parent / "build"))) / "soip"
+    if not soip.is_file():
+        print(f"❌ Ошибка: исполняемый файл {soip} не найден. Сначала соберите проект.")
+        return 1
+
+    tmp = Path(tempfile.mkdtemp(prefix=f"soip_{args.cmd}_test_", dir="/tmp"))
+    tmp.chmod(0o777)
+    nodes, rc = [], 1
+    try:
+        stop_stale()
+        ensure_netns(args.ns_a, args.ns_b)
+
+        a = Node("A", args.ns_a, tmp / "soip_a_ci.log", soip, args.modulation, args.soip_args)
+        b = Node("B", args.ns_b, tmp / "soip_b_ci.log", soip, args.modulation, args.soip_args)
+
+        print(f"=== 2. Запуск Node A ({args.ns_a}) и Node B ({args.ns_b}) с модуляцией {args.modulation} ===")
+        a.start()
+        nodes.append(a)
+        time.sleep(3)
+        b.start()
+        nodes.append(b)
+        print(f"Узлы запущены (PID A: {a.pid}, PID B: {b.pid}). Ожидание синхронизации линка...")
+        wait_link(nodes, args)
+
+        (run_speed if args.cmd == "speed" else run_ping)(args, tmp)
+
+        for n in nodes:  # остановка узлов для фиксации финальной статистики DSP
+            n.stop()
+        rc = run_parser(args, tmp, b.log)
+    except TestError as e:
+        print(f"❌ Ошибка: {e}")
+    except KeyboardInterrupt:
+        print("\nПрервано.")
+    finally:
+        for n in nodes:
+            n.stop()
+        restore_tty()
+        print(f"Логи оставлены в: {tmp}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
