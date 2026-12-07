@@ -260,7 +260,7 @@ def main():
     args = parse_args()
     
     if os.geteuid() != 0:
-        os.execvp("sudo", ["sudo", "-E", sys.executable, *sys.argv])
+        os.execvp("sudo", ["sudo", sys.executable, *sys.argv])
 
     if args.cmd == "speed":
         default_min, default_cap, target_speed = modulation_limits(args.modulation)

@@ -3,7 +3,7 @@ import argparse
 import os
 import sys
 
-from scripts.soiplib import ReportError
+from soiplib import ReportError
 from soiplib.dsplog import parse_dsp_telemetry
 from soiplib.iperf import load_iperf_json, summarize
 from soiplib.report import Report
