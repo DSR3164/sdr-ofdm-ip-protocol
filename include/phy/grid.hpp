@@ -3,6 +3,7 @@
 #include "phy/types.hpp"
 #include "ip/fec_codec.hpp"
 
+#include <algorithm>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
