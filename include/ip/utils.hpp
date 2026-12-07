@@ -1,10 +1,18 @@
 #pragma once
 
 #include "common.hpp"
+#include "ip/ip_layer.hpp"
 
 #include <cstdint>
 #include <span>
 #include <vector>
+
+struct SchedulerUser {
+    uint16_t rnti;
+    uint32_t ip;
+};
+
+std::vector<SchedulerUser> get_scheduler_users();
 
 template <std::unsigned_integral T, bool MSB_FIRST = true>
 void xor_mask(std::span<uint8_t> bytes, T mask)
@@ -54,4 +62,6 @@ std::vector<T> bits_to_bytes(const std::vector<uint8_t> &bits, int16_t r)
 }
 
 size_t calculate_mtu(const SharedData &data);
-void send_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t max_frame_bytes, size_t c = 8);
+std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame, size_t current_bps);
+void send_phy_frame(SharedData &data, std::vector<uint8_t> &bits);
+std::vector<ClientInfo> get_clients_snapshot();

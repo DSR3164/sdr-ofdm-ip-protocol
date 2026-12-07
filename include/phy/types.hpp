@@ -102,6 +102,24 @@ struct FFTWPlan {
     void clear();
 };
 
+[[nodiscard]] constexpr size_t get_bits_per_symbol(Modulation mod) noexcept
+{
+    switch (mod)
+    {
+    case Modulation::BPSK:
+        return 1;
+    case Modulation::QPSK:
+        return 2;
+    case Modulation::QAM16:
+        return 4;
+    case Modulation::QAM64:
+        return 6;
+    case Modulation::QAM256:
+        return 8;
+    }
+    return 0;
+}
+
 inline const std::string mod_to_string(Modulation mod)
 {
     switch (mod)
@@ -141,3 +159,18 @@ inline const std::string status_to_string(AllocStatus status)
         return "ERROR";
     }
 }
+
+struct DCIFields {
+    static constexpr M mod = M::QPSK;
+    static constexpr size_t riv_b = 16;
+    static constexpr size_t sliv_b = 7;
+    static constexpr size_t mod_b = 3;
+    static constexpr size_t bits_b = 15;
+    static constexpr size_t crc_bits = 16;
+    static constexpr size_t dci_payload_bits = riv_b + sliv_b + mod_b + bits_b;
+    static constexpr size_t total_bits = dci_payload_bits + crc_bits;
+    static constexpr size_t bps = get_bits_per_symbol(mod);
+    static constexpr size_t num_symbols = (total_bits + bps - 1) / bps;
+    static constexpr size_t padded_bits = num_symbols * bps;
+    static constexpr uint16_t broadcast_rnti = 0xFFFF;
+};

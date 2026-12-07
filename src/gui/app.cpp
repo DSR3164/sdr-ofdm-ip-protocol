@@ -578,15 +578,8 @@ void App::run_waterfall(const std::string &label, WaterfallData &waterfall, cons
 {
     waterfall.process_samples(data);
 
-    ImGui::Text("FFT Size: %d", waterfall.fft_size);
-    ImGui::Text("History: %d rows", waterfall.history_rows);
-    ImGui::SliderInt("Update Rate(ms)", &waterfall.update_interval_ms, 1, 100);
-
     static float min_db = -20.0f;
     static float max_db = 10.0f;
-
-    ImGui::SliderFloat("Min dB", &min_db, -200.0f, 200.0f);
-    ImGui::SliderFloat("Max dB", &max_db, -200.0f, 200.0f);
 
     static int colormap_idx = 1;
     const char *colormap_names[] = { "Viridis", "Plasma", "Hot", "Cool", "Pink", "Jet" };
@@ -598,7 +591,16 @@ void App::run_waterfall(const std::string &label, WaterfallData &waterfall, cons
         ImPlotColormap_Pink,
         ImPlotColormap_Jet
     };
-    ImGui::Combo("Colormap", &colormap_idx, colormap_names, 6);
+
+    if (ImGui::CollapsingHeader("Waterfall Settings"))
+    {
+        ImGui::Text("FFT Size: %d", waterfall.fft_size);
+        ImGui::Text("History: %d rows", waterfall.history_rows);
+        ImGui::SliderInt("Update Rate(ms)", &waterfall.update_interval_ms, 1, 100);
+        ImGui::SliderFloat("Min dB", &min_db, -200.0f, 200.0f);
+        ImGui::SliderFloat("Max dB", &max_db, -200.0f, 200.0f);
+        ImGui::Combo("Colormap", &colormap_idx, colormap_names, 6);
+    }
     ImPlot::PushColormap(colormap_values[colormap_idx]);
     run_heatmap(label, waterfall.data.data(), waterfall.history_rows, waterfall.fft_size, min_db, max_db);
     ImPlot::PopColormap();

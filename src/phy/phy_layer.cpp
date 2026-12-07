@@ -56,10 +56,8 @@ int run_sdr_tx(SharedData &data)
 
     while (!data.stop.load())
     {
-        if (data.sdr_dsp_tx.read(writebuffer) == 0)
-            ret_tx = sdr.writestream(writebuffer);
-        else
-            ret_tx = sdr.writestream(silence);
+        data.sdr_dsp_tx.read(writebuffer, true);
+        ret_tx = sdr.writestream(writebuffer);
 
         if (ret_tx < 0)
         {

@@ -15,24 +15,6 @@ constexpr auto tau = std::numbers::pi_v<float> * 2.0f;
 
 class Grid;
 
-[[nodiscard]] constexpr size_t get_bits_per_symbol(Modulation mod) noexcept
-{
-    switch (mod)
-    {
-    case Modulation::BPSK:
-        return 1;
-    case Modulation::QPSK:
-        return 2;
-    case Modulation::QAM16:
-        return 4;
-    case Modulation::QAM64:
-        return 6;
-    case Modulation::QAM256:
-        return 8;
-    }
-    return 0;
-}
-
 [[nodiscard]] constexpr std::complex<float> get_pilot(Modulation mod) noexcept
 {
     switch (mod)
@@ -49,6 +31,19 @@ class Grid;
         return std::complex(1.150447483f, 1.150447483f) / std::sqrt(2.0f);
     }
     return 1.0f;
+}
+
+inline std::complex<float> generate_pilot(size_t sym, size_t fft_k) noexcept
+{
+    uint64_t h = (static_cast<uint64_t>(sym) << 16) ^ fft_k;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    h ^= h >> 33;
+
+    constexpr float inv_sqrt2 = 0.7071067811865475f;
+    return { (h & 1) ? inv_sqrt2 : -inv_sqrt2, (h & 2) ? inv_sqrt2 : -inv_sqrt2 };
 }
 
 inline int16_t clip(float x)
@@ -179,9 +174,9 @@ class BitUnpacker {
     }
 };
 
-void scramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
-void descramble(std::vector<uint8_t> &bits, uint8_t seed = 0x5B);
-void descramble_llr(std::vector<float> &llr_values, uint8_t seed = 0x5B);
+void scramble(std::vector<uint8_t> &bits, uint16_t seed = 0xACE1);
+void descramble(std::vector<uint8_t> &bits, uint16_t seed = 0xACE1);
+void descramble_llr(std::vector<float> &llr_values, uint16_t seed = 0xACE1);
 
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data);
 
