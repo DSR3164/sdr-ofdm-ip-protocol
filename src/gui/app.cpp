@@ -597,8 +597,8 @@ void App::run_waterfall(const std::string &label, WaterfallData &waterfall, cons
 {
     waterfall.process_samples(data);
 
-    static float min_db = -20.0f;
-    static float max_db = 10.0f;
+    static float min_db = 5.0f;
+    static float max_db = 55.0f;
 
     static int colormap_idx = 1;
     const char *colormap_names[] = { "Viridis", "Plasma", "Hot", "Cool", "Pink", "Jet" };
