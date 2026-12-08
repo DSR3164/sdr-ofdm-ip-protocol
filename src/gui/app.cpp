@@ -58,36 +58,32 @@ namespace
 
 void draw_grid_map(std::span<const DLChannel> map, size_t num_symbols, size_t num_sc, GridMapView &view)
 {
+    constexpr float label_w = 30.0f;
+    constexpr float ruler_h = 16.0f;
+    static bool trac = true;
+    static bool fit = false;
+
     if (num_symbols == 0 || num_sc == 0 || map.size() < num_symbols * num_sc)
     {
         ImGui::Text("Карта пуста или размер не совпадает: получено %zu, ожидалось %zu (%zu x %zu)", map.size(), num_symbols * num_sc, num_symbols, num_sc);
         return;
     }
 
-    ImGui::SetNextItemWidth(160);
-    ImGui::SliderFloat("ширина RE", &view.cell_w, 1.0f, 16.0f, "%.1f px");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(160);
-    ImGui::SliderFloat("высота символа", &view.cell_h, 8.0f, 40.0f, "%.0f px");
-
-    constexpr float label_w = 30.0f;
-    constexpr float ruler_h = 16.0f;
-    static bool trac = false;
-
-    ImGui::SameLine();
-    const bool fit = ImGui::Button("Подогнать");
-    ImGui::SameLine();
-    ImGui::Checkbox("Auto", &trac);
-
-    if (fit || trac)
+    if (not trac)
     {
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const float style_pad = ImGui::GetStyle().WindowPadding.x * 2.0f + ImGui::GetStyle().ScrollbarSize;
-        const float w = (avail.x - label_w - style_pad) / static_cast<float>(num_sc);
-        const float h = (avail.y - ruler_h - ImGui::GetStyle().ScrollbarSize - 20.0f) / static_cast<float>(num_symbols);
-        view.cell_w = std::clamp(w, 1.0f, 16.0f);
-        view.cell_h = std::clamp(h, 8.0f, 40.0f);
+        ImGui::SetNextItemWidth(160);
+        ImGui::SliderFloat("ширина RE", &view.cell_w, 1.0f, 16.0f, "%.1f px");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(160);
+        ImGui::SliderFloat("высота символа", &view.cell_h, 2.0f, 40.0f, "%.0f px");
+        ImGui::SameLine();
+        fit = ImGui::Button("Подогнать");
+        ImGui::SameLine();
     }
+
+    ImGui::Checkbox("Auto Size", &trac);
+    if (trac)
+        ImGui::SameLine();
 
     for (size_t i = 0; i < std::size(kAllChannels); ++i)
     {
@@ -99,9 +95,32 @@ void draw_grid_map(std::span<const DLChannel> map, size_t num_symbols, size_t nu
         ImGui::TextUnformatted(st.name);
     }
 
-    const float gap = (view.cell_w >= 3.0f) ? 1.0f : 0.0f;
+    ImGuiWindowFlags child_flags = ImGuiWindowFlags_HorizontalScrollbar;
+    if (trac)
+        child_flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
-    ImGui::BeginChild("##gridmap", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::BeginChild("##gridmap", ImVec2(0, 0), true, child_flags);
+
+    if (fit || trac)
+    {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float sb = trac ? 0.0f : ImGui::GetStyle().ScrollbarSize;
+
+        const float w = (avail.x - label_w - sb) / static_cast<float>(num_sc);
+        const float h = (avail.y - ruler_h - sb) / static_cast<float>(num_symbols);
+
+        view.cell_w = std::clamp(w, 1.0f, 16.0f);
+        view.cell_h = std::clamp(h, 2.0f, 40.0f);
+        fit = false;
+    }
+
+    if (trac)
+    {
+        ImGui::SetScrollX(0.0f);
+        ImGui::SetScrollY(0.0f);
+    }
+
+    const float gap = (view.cell_w >= 3.0f) ? 1.0f : 0.0f;
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
