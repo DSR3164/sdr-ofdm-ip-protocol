@@ -4,11 +4,13 @@
 #include "buffers.hpp"
 
 #include <SDL2/SDL.h>
+#include <cstdint>
 #include <deque>
 #include <implot.h>
 #include <span>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 template <typename T>
 struct is_complex : std::false_type {
@@ -28,16 +30,31 @@ struct WaterfallData {
     int history_rows;
     std::vector<float> data;
 
-    fftwf_complex *fft_in;
-    fftwf_complex *fft_out;
-    fftwf_plan fft_plan;
+    fftwf_complex *fft_in = nullptr;
+    fftwf_complex *fft_out = nullptr;
+    fftwf_plan fft_plan = nullptr;
     std::vector<float> window;
+    std::vector<float> local_max_db;
+
+    unsigned int texture = 0;
+    int write_row = 0;
+    std::uint64_t generation = 0;
+    std::uint64_t uploaded_generation = 0;
+    std::vector<unsigned char> rgba_row;
+    std::vector<unsigned char> rgba_history;
+
+    float cached_min_db = 1.0f;
+    float cached_max_db = 0.0f;
+    int cached_colormap = -1;
 
     std::chrono::steady_clock::time_point last_update;
     int update_interval_ms;
 
-    WaterfallData(int fft_sz = 512, int rows = 300);
+    WaterfallData(int fft_sz = 2048, int rows = 300);
     ~WaterfallData();
+
+    WaterfallData(const WaterfallData &) = delete;
+    WaterfallData &operator=(const WaterfallData &) = delete;
 
     void process_samples(const std::vector<std::complex<float>> &samples);
 };
@@ -151,6 +168,11 @@ class App {
     GridMapView view;
     SDL_Window *window;
     SDL_GLContext gl_context;
+    std::vector<WaterfallData *> gpu_waterfalls;
+
+    void init_waterfall_texture(WaterfallData &waterfall);
+    void upload_waterfall_row(WaterfallData &waterfall, float min_db, float max_db, int colormap);
+    void rebuild_waterfall_texture(WaterfallData &waterfall, float min_db, float max_db, int colormap);
     bool control_menu_was_open = false;
     bool running = true;
     bool debug_run = true;

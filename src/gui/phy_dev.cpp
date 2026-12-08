@@ -35,6 +35,6 @@ void phy_dev(App &app, Buffers &data) // Phy layer
     ImGui::End();
 
     if (ImGui::Begin("Waterfall"))
-        app.run_waterfall("##Waterfall", waterfall, raw);
+        app.run_waterfall("", waterfall, raw);
     ImGui::End();
 }
