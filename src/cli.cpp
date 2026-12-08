@@ -219,8 +219,8 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
 
 void print_channel_info(const CliConfig &cfg, const SharedData &data)
 {
-    const auto &ofdm_cfg = data.dsp.ofdm_cfg;
-    Grid grid(ofdm_cfg);
+    const auto &config = data.dsp;
+    Grid grid(config);
 
     const size_t n_fft = grid.n_fft();
     const size_t cp_len = grid.cp_len();

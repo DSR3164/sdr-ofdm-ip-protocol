@@ -284,7 +284,7 @@ struct SharedData {
 
     SharedData(DSP dsp, SDRConfig cfg, int /*tag*/)
         : dsp(dsp),
-          grid(this->dsp.ofdm_cfg),
+          grid(this->dsp),
           sdr(cfg, stop),
           dsp_sockets_raw("", cfg.buffer_size * 2),
           dsp_sockets_symbols("", cfg.buffer_size * 2)

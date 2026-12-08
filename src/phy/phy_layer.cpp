@@ -52,7 +52,6 @@ int run_sdr_tx(SharedData &data)
     int ret_tx = sdr.get_buffer_size();
 
     std::vector<int16_t> writebuffer(ret_tx * 2);
-    std::vector<int16_t> silence(ret_tx * 2, 0);
 
     while (!data.stop.load())
     {

@@ -17,7 +17,7 @@ int run_dsp_tx(SharedData &data)
 {
     logs::dsp.info("[{}] Starting", fmt::format(fmt::fg(fmt::color::cyan), "TX"));
     std::vector<uint8_t> bits;
-    std::vector<int16_t> buffer;
+    std::vector<int16_t> buffer(data.dsp.sample_rate / 1e3, 0);
 
     auto &grid = data.grid;
     auto mod = data.dsp.ofdm_cfg.mod;

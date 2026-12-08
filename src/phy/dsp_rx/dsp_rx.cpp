@@ -129,9 +129,7 @@ int run_dsp_rx(SharedData &data)
 
         if (zc_idx < 0 || zc_idx >= boundary || pending_zc_idx >= 0)
         {
-            if (zc_end + needed_after_zc > total_len)
-                raw_a = std::move(raw_b);
-            raw_b.resize(buff_size);
+            skip();
             continue;
         }
 

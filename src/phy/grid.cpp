@@ -93,7 +93,7 @@ inline void write_symbol(const std::vector<std::complex<float>> &symbol, size_t 
 void Grid::frame(std::vector<int16_t> &buffer)
 {
     const size_t sym_stride = symbol_length() * 2;
-    buffer.assign(num_symbols_ * sym_stride, 0);
+    buffer.assign(buffer_size * 2, 0);
 
     if (!is_current_frame_has_allocations)
         return;
@@ -507,12 +507,12 @@ static size_t rbs_from_fft(size_t n_fft)
     }
 }
 
-Grid::Grid(const DSP::OFDMConfig &config, size_t num_symbols, size_t num_ctrl_symbols)
-    : Grid(config.n_subcarriers, config.n_cp, config.pilot_spacing, num_symbols, num_ctrl_symbols)
+Grid::Grid(const DSP &config, size_t num_symbols, size_t num_ctrl_symbols)
+    : Grid(config.ofdm_cfg.n_subcarriers, config.ofdm_cfg.n_cp, config.ofdm_cfg.pilot_spacing, num_symbols, num_ctrl_symbols, (config.sample_rate / 1e3))
 {
 }
 
-Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t num_ctrl_symbols)
+Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t num_ctrl_symbols, size_t buffer)
     : n_fft_(n_fft),
       cp_len_(cp_len),
       pilot_spacing_(ps),
@@ -520,6 +520,7 @@ Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t nu
       num_symbols_(num_symbols),
       num_ctrl_symbols_(num_ctrl_symbols),
       num_subcarriers_(num_rbs_ * SC_PER_RB),
+      buffer_size(buffer),
       samples_(num_symbols * num_subcarriers_, { 0.0f, 0.0f }),
       map_(num_symbols * num_subcarriers_, DLChannel::EMPTY_DATA),
       plan(n_fft, FFTWPlan::Inverse)
