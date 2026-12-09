@@ -2,12 +2,9 @@
 #include "logger.hpp"
 #include "phy/dsp_common.hpp"
 #include "phy/dsp_tx/dsp_tx.hpp"
-#include "phy/resource_grid.hpp"
-#include "phy/scheduler.hpp"
 #include "phy/types.hpp"
 
 #include <chrono>
-#include <cstddef>
 #include <spdlog/fmt/bundled/color.h>
 #include <spdlog/spdlog.h>
 #include <thread>
