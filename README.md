@@ -1,221 +1,394 @@
+
 # SDR Wireless Tunnel
 
 [![Language: C++20](https://img.shields.io/badge/Language-C%2B%2B20-blue.svg)](https://isocpp.org/)
 [![PHY: OFDM FDD](https://img.shields.io/badge/PHY-OFDM%20FDD-purple.svg)](#phy-parameters)
-![Hardware: Adalm-Pluto / USRP](https://img.shields.io/badge/Hardware-Adalm--Pluto%20%7C%20USRP-orange.svg)
+![Hardware: USRP / UHD](https://img.shields.io/badge/Hardware-USRP%20%7C%20UHD-orange.svg)
 [![Build: CMake](https://img.shields.io/badge/Build-CMake-red.svg)](https://cmake.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 > Experimental point-to-point IP tunnel over the air using Software Defined Radio and OFDM.
-> Research/learning project - not production software.
+> Research/learning project — not production software.
 
 ---
 
 ## What is this?
 
-A proof-of-concept that turns a pair of SDR devices into a wireless IP tunnel.
-The system reads IP packets from a Linux TUN interface, modulates them using OFDM,
-transmits over the air, and reconstructs the original packets on the receiving end -
-effectively creating a custom Layer 3 radio link from scratch.
+A proof-of-concept that turns two SDR devices into a wireless IP link.
+The application reads IP packets from a Linux TUN interface, encapsulates and
+encodes them, maps the resulting bits onto OFDM resource elements, transmits
+baseband IQ samples through a USRP, and reconstructs the original IP packets
+at the receiving node.
 
-The PHY layer is broadly inspired by LTE's narrowband profile:
-**1.4 MHz bandwidth, 128 OFDM subcarriers**. The link operates in FDD mode with 30 MHz duplex spacing at 2.2 GHz.
+The project implements its own PHY and link-layer framing rather than relying
+on an existing cellular stack. Its resource-grid and control-channel design
+is LTE-inspired, but this is **not an LTE-compliant implementation**.
+
+The current `uhd` branch uses **UHD** as its SDR hardware API and targets
+UHD-compatible USRP devices. The hardware backend currently opens channel 0
+for RX and TX.
 
 ---
 
 ## Architecture
 
-<p align="center">
-  <img src="docs/images/architecture.svg" width="auto">
-</p>
+The application is split into network, scheduling, PHY/DSP, and SDR hardware
+stages. The main process starts dedicated worker threads that exchange data
+through shared queues and double buffers.
 
-Six threads share a common data structure and communicate via lock-free queues:
+```mermaid
+flowchart LR
+    TUN["Linux TUN interface"]
+    MAC["IP / MAC framing\nCRC16 · fragmentation · RNTI"]
+    QUEUE["TX queue"]
+    SCH["Scheduler\nRB allocation per RNTI"]
+    GRID["OFDM resource grid\nDCI + data mapping"]
+    TXDSP["TX DSP\nmodulation · IFFT · CP"]
+    SDRTX["UHD TX stream"]
+    RF["RF channel"]
+    SDRRX["UHD RX stream"]
+    RXDSP["RX DSP\nsync · CFO · FFT · equalization"]
+    DEC["DCI / data demodulation\nFEC decoding"]
+    RXMAC["MAC / IP processing\nreassembly · CRC"]
+    TUNRX["Linux TUN interface"]
 
-| Thread           | Role                                                   |
+    TUN --> MAC --> QUEUE --> SCH --> GRID --> TXDSP --> SDRTX --> RF
+    RF --> SDRRX --> RXDSP --> DEC --> RXMAC --> TUNRX
+```
+
+### Main worker threads
+
+| Thread | Responsibility |
 | ---------------- | ------------------------------------------------------ |
-| `tun_tx_thread`  | Reads/Injects IP packets from the TUN device           |
-| `dsp_tx_thread`  | OFDM modulation -> baseband IQ samples                 |
-| `sdr_thread`     | SoapySDR hardware interface - simultaneous RX/TX       |
-| `dsp_rx_thread`  | Synchronization, channel estimation, OFDM demodulation |
-| `dsp_gui_bridge` | Forwards DSP metrics to GUI over ZeroMQ                |
-| `ip_gui_bridge`  | Forwards IP-layer statistics to GUI over ZeroMQ        |
+| `tun_tx_thread` | Reads IP packets from TUN, performs MAC framing and FEC encoding, and puts scheduled frames into the TX queue. |
+| `tun_rx_thread` | Receives decoded PHY data, performs FEC decoding and MAC/IP processing, reassembles fragmented packets, and writes them to TUN. |
+| `scheduler_thread` | Takes queued frames and assigns resource blocks (RBs) to their RNTIs according to the available resource elements and selected modulation. |
+| `dsp_tx_thread` | Applies scheduler allocations to the resource grid, encodes control information, maps data and pilots, and generates OFDM time-domain samples. |
+| `dsp_rx_thread` | Detects and synchronizes received frames, estimates carrier-frequency offset and channel response, equalizes symbols, and demodulates control/data. |
+| `sdr_rx_thread` | Reads complex integer IQ samples from the UHD RX streamer and passes them to RX DSP. |
+| `sdr_tx_thread` | Takes IQ sample buffers from TX DSP and sends them through the UHD TX streamer. |
+| `control_bridge_thread` | Receives GUI lifecycle/control signals over ZeroMQ. |
+| `gui_bridge_supervisor_thread` | Starts and stops the optional telemetry bridges while the GUI is connected. |
 
-The bridge threads use ZeroMQ sockets so the GUI is **completely optional** -
-the core tunnel runs headless, and the GUI can be attached or detached independently.
+The SDR RX/TX streams are separate from the DSP RX/TX workers. This keeps
+hardware streaming and signal processing in independent stages.
+
+### TX path
+
+1. The TUN worker reads an IP packet and adds the project's MAC frame header
+   and CRC16. Packets that exceed the configured PHY payload size are split
+   into fragments.
+2. The frame is convolutionally encoded, punctured according to the selected
+   code rate, and interleaved. The resulting bits are queued with an RNTI and
+   a control/data flag.
+3. The scheduler takes a batch from the TX queue. It estimates the required
+   number of RBs from the available data REs in each OFDM symbol and the
+   selected modulation, then assigns contiguous RB ranges to queued frames.
+   Control frames use QPSK; data frames use the configured modulation.
+4. TX DSP applies those allocations to the resource grid. It maps data and
+   pilots to their resource elements, generates DCI describing each
+   allocation, modulates the symbols, performs the IFFT, and adds the cyclic
+   prefix.
+5. The UHD TX worker streams the resulting interleaved CS16 IQ samples to the
+   USRP.
+
+### RX path
+
+1. UHD continuously receives CS16 IQ samples and passes them to RX DSP.
+2. RX DSP searches for the OFDM cyclic prefix and synchronization sequence,
+   estimates coarse carrier-frequency offset, performs FFT processing,
+   estimates the channel, and equalizes received symbols.
+3. The receiver decodes the control information to determine the allocation
+   (RNTI, RB range, symbol range, modulation, and payload bit count), then
+   extracts and demodulates the corresponding data.
+4. The decoded soft bits are descrambled, deinterleaved, depunctured, and
+   passed to the Viterbi decoder.
+5. The TUN RX worker validates the MAC frame and CRC, handles registration
+   messages, reassembles fragmented IP packets, and writes complete packets
+   to the TUN interface.
+
+### User registration
+
+The link supports a base-station (BS) role and user-equipment (UE) role.
+A UE sends a JOIN control frame before sending user data. The BS handles the
+request and responds with JOIN_ACK containing the assigned RNTI and IP
+configuration. Data frames carry source and destination RNTIs so the BS can
+associate radio resources and received traffic with registered users.
+
+This is a lightweight project-specific registration mechanism, not cellular
+network authentication or a complete standardized MAC protocol.
 
 ---
 
 ## PHY Parameters
 
-| Parameter           | Value                               |
+The checked-in `config/sdr.conf` selects the following operating profile:
+
+| Parameter | Value |
 | ------------------- | ----------------------------------- |
-| Waveform            | OFDM                                |
-| Bandwidth           | 1.4 MHz                             |
-| Subcarriers         | 128                                 |
-| RB (Resource Block) | 6 (72 active subcarriers)           |
-| Pilots              | 7                                   |
-| Sample rate         | 1.92 MSPS                           |
-| FDD spacing         | 30 MHz                              |
-| Duplex mode         | FDD (Frequency Division Duplex)     |
-| Profile             | LTE-inspired (narrowband)           |
-| Hardware API        | SoapySDR (RTL-SDR, HackRF, USRP, …) |
+| Waveform | OFDM |
+| Sample rate | 7.68 MSPS |
+| FFT size | 512 |
+| Active subcarriers | 300 |
+| Resource blocks | 25 (12 subcarriers per RB) |
+| Subcarrier spacing | 15 kHz |
+| Pilot spacing | 26 subcarriers |
+| Cyclic prefix | 32 samples |
+| Frame structure | 14 OFDM symbols |
+| Synchronization | Zadoff-Chu sequence in the first symbol |
+| Control region | Reserved symbols at the beginning of the frame |
+| Data region | Remaining OFDM symbols, excluding pilots |
+| Modulation | QAM64 (configurable) |
+| FEC | Convolutional coding with puncturing (rate 1/2 or 3/4) |
+| Duplex mode | FDD |
+| FDD frequency separation | 100 MHz in the default A/B profile |
+| Hardware API | UHD |
+
+The FFT size determines the number of resource blocks supported by the
+current grid implementation:
+
+| FFT size | Resource blocks | Active subcarriers |
+| -------- | --------------- | ----------------- |
+| 128 | 6 | 72 |
+| 256 | 15 | 180 |
+| 512 | 25 | 300 |
+| 1024 | 50 | 600 |
+| 2048 | 100 | 1200 |
+
+Each resource block contains 12 subcarriers. The number of usable data REs is
+lower than the total number of active subcarriers because synchronization,
+control information, and pilot REs occupy part of the grid.
+
+These are software configuration values, not guaranteed RF bandwidth or
+throughput figures. Actual performance depends on the selected modulation,
+FEC rate, hardware, channel conditions, and host processing.
 
 ---
 
 ## Stack
 
-| Layer            | Library                    |
+| Layer | Library / technology |
 | ---------------- | -------------------------- |
-| Language         | C++20                      |
-| SDR hardware     | SoapySDR                   |
-| Network tunnel   | Linux TUN (`/dev/net/tun`) |
-| IPC / GUI bridge | ZeroMQ                     |
-| GUI              | Dear ImGui + ImPlot        |
-| Logging          | spdlog                     |
-| CLI options      | cxxopts (header-only)      |
+| Language | C++20 |
+| SDR hardware | UHD (USRP) |
+| Network tunnel | Linux TUN (`/dev/net/tun`) |
+| DSP / FFT | FFTW3 |
+| IPC / GUI bridge | ZeroMQ |
+| GUI | Dear ImGui + ImPlot |
+| Windowing / graphics | SDL2 + OpenGL + GLEW |
+| Logging | spdlog |
+| CLI options | cxxopts |
+| Build system | CMake |
 
 ---
 
 ## Building
 
+### Dependencies (Ubuntu / Debian)
+
+Install the compiler, CMake, UHD development files/runtime tools, FFTW, and
+the GUI dependencies:
+
 ```bash
-# Dependencies Ubuntu / Debian
+sudo apt update
 sudo apt install \
+  build-essential \
+  cmake \
+  libuhd-dev \
+  uhd-host \
   libfftw3-dev \
   libsdl2-dev \
   libglew-dev \
-  libsoapysdr-dev \
-  libopengl-dev \
-  cmake \
-  build-essential
+  libopengl-dev
+```
 
-# Clone & build
+Make sure the USRP is visible to UHD before starting the application. For
+example, use `uhd_find_devices` to check device discovery.
+
+### Clone and build
+
+```bash
 git clone https://github.com/DSR3164/sdr-ofdm-ip-protocol
 cd sdr-ofdm-ip-protocol
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cd build
-cmake --build . -j$(nproc)
+cmake --build build -j$(nproc)
 ```
 
-## How to Speed Up the Re-Build(Highly Recommended)
+The build uses CMake FetchContent to download several dependencies
+(ImGui, ImPlot, ZeroMQ, spdlog, and cxxopts). The first build therefore
+requires an internet connection.
 
-This project automatically fetches heavy third-party libraries (ImGui, ZeroMQ, spdlog). To avoid re-compiling them from scratch every time you clean your build directory, it is highly recommended to instal ccache.
+### Speeding up rebuilds (recommended)
+
+The project can use `ccache` for selected third-party targets. Install it
+before configuring the build:
 
 ```bash
-sudo apt install -y ccache
-```
-
-Configure ccache size (Optional): By default, ccache limits the cache size to 5GB. For a smoother experience across multiple branches or builds, increase it to 20GB:
-
-```bash
+sudo apt install ccache
 ccache -M 20G
 ```
+
+If you already configured the build without ccache, rerun CMake after
+installing it.
 
 ---
 
 ## Configuration
 
+The application accepts command-line options and a configuration file.
+By default it looks for `../config/sdr.conf` relative to the working
+directory.
+
+Show all available options:
+
 ```bash
 sudo ./soip --help
 ```
 
-```
-Software Defined Radio application
-Usage:
-  soip [OPTION...]
-
-  -c, --config arg              Path to config file (default:
-                                ../config/sdr.conf)
-  -m, --modulation arg          Modulation scheme (BPSK, QPSK, QAM16,
-                                QAM64) (default: QAM64)
-  -n, --node arg                Base Node settings (A / B)
-  -r, --rx [=arg(=2200000000)]  Set RX frequency (Hz)
-  -t, --tx [=arg(=2230000000)]  Set TX frequency (Hz)
-  -i, --ip arg                  Set IP Adress (default: 10.0.0.2)
-      --log-level arg           Log level for all
-                                (trace/debug/info/warn/error/critical)
-                                (default: info)
-      --log-sdr arg             Log level for SDR
-      --log-tun arg             Log level for TUN
-      --log-gui arg             Log level for GUI
-      --log-dsp arg             Log level for DSP
-      --log-main arg            Log level for MAIN
-      --log-socket arg          Log level for SOCKET
-  -h, --help                    Print usage
-```
-
-The application operates as a point-to-point FDD link over a `/30` subnet. Each end of the link runs a separate node role:
-
-| Node | IP       | RX Carrier | TX Carrier |
-| ---- | -------- | ---------- | ---------- |
-| A    | 10.0.0.1 | 2.20 GHz   | 2.23 GHz   |
-| B    | 10.0.0.2 | 2.23 GHz   | 2.20 GHz   |
-
-### Example
-
-Node A:
+Print the calculated PHY parameters and exit (does not start the radio):
 
 ```bash
-sudo ./soip --node A --modulation QAM64
+./soip --info
 ```
 
-Node B:
+### Main options
 
-```bash
-sudo ./soip --node B --modulation QAM64
+| Option | Description | Default |
+| ---------------- | -------------------------- | ---------------- |
+| `-c, --config` | Path to configuration file | `../config/sdr.conf` |
+| `-n, --node` | Node role: `A` or `B` | — |
+| `-m, --modulation` | `BPSK`, `QPSK`, `QAM16`, `QAM64`, `QAM256` | `QAM64` |
+| `--rate` | FEC code rate: `1/2` or `3/4` | `3/4` |
+| `-r, --rx` | RX center frequency in Hz | — |
+| `-t, --tx` | TX center frequency in Hz | — |
+| `--rxgain` | RX gain in dB | `25` |
+| `--txgain` | TX gain in dB | `45` |
+| `--sample-rate` | SDR sample rate in samples/s | `7680000` |
+| `--n-subcarriers` | OFDM FFT size | `512` |
+| `--pilot-spacing` | Pilot spacing | `26` |
+| `--n-cp` | Cyclic-prefix length in samples | `32` |
+| `-i, --ip` | Local node IP address | `10.0.0.2` |
+| `--log-level` | Global log level | `info` |
+| `--log-sdr`, `--log-tun`, `--log-dsp`, `--log-sched`, `--log-main`, `--log-socket`, `--log-gui` | Per-component log levels | inherit global level |
+
+When `--node` is used, the application selects the default IP address and
+RX/TX frequencies for that role. Do not combine `--node` with `--rx` or
+`--tx`; set the frequencies explicitly instead if you need a custom pair.
+
+The checked-in `config/sdr.conf` is:
+
+```ini
+node = A
+modulation = QAM64
+rxgain = 40.0
+txgain = 79.0
+
+sample-rate = 7.68e6
+n-subcarriers = 512
+pilot-spacing = 26
+n-cp = 32
+offset = -2
+
+log-level = info
+log-main = debug
 ```
+
+### Default A/B radio profile
+
+The default node roles form an FDD pair. Each node transmits on the other
+node's receive frequency:
+
+| Node | IP address | RX frequency | TX frequency |
+| ---- | ---------- | ------------ | ------------ |
+| A (BS) | `10.0.0.1` | 2.200 GHz | 2.300 GHz |
+| B (UE) | `10.0.0.2` | 2.300 GHz | 2.200 GHz |
+
+The default frequency separation is 100 MHz. Make sure the selected
+frequencies, gains, and bandwidth comply with your hardware and local
+radio regulations.
 
 ---
 
 ## Running
 
-**Headless (no GUI required):**
+Run the core application with elevated privileges because it creates and
+uses a Linux TUN interface and accesses the SDR device.
+
+**Node A (base station):**
 
 ```bash
-sudo ./soip -n A -m QAM64
+cd build
+sudo ./soip --node A
 ```
 
-**With GUI (separate process, attaches over ZeroMQ):**
+**Node B (user equipment):**
+
+```bash
+cd build
+sudo ./soip --node B
+```
+
+Both ends must use compatible PHY settings (FFT size, sample rate, pilot
+spacing, cyclic prefix, modulation, and FEC rate) and matching RF frequencies.
+The two nodes must be able to receive each other's TX frequency.
+
+**Headless mode:** the core application does not require the GUI:
+
+```bash
+sudo ./soip --node A
+```
+
+**With GUI:** start the GUI as a separate process. The core detects its
+control connection and starts the telemetry bridges automatically:
 
 ```bash
 sudo ./gui &
-sudo ./soip -n A -m QAM64
+sudo ./soip --node A
 ```
 
-> GUI and core can be started in any order.
-
-> Both ends must run the same build against compatible hardware.
+The GUI can be started or stopped independently; it is not part of the
+radio data path.
 
 ---
 
 ## GUI
 
-The GUI is optional and attaches to the core process over ZeroMQ.
+The GUI is optional. It receives telemetry from the core application over
+ZeroMQ and does not perform the radio processing itself.
 
 **PHY / DSP view:**
 
-- Constellation diagram - received symbols after full DSP pipeline:
-  `coarse CP sync -> coarse CFO -> ZC sync -> fine CFO -> equalization`
-- Time-domain raw signal
+- Received signal samples and spectrum-related data
+- Equalized constellation symbols
+- Cyclic-prefix correlation
+- Zadoff-Chu synchronization correlation
+- Resource-grid map
+- PHY synchronization and packet-processing statistics
 
 **IP / MAC view:**
 
-- Raw byte plot of the last received IP packet
-- MAC header: Magic, Packet Length, Sequence Number, Flags, Reserved
-- IP header: Version, Header Length, TOS, Total Length, Protocol, Source IP, Destination IP
+- Received IP packet bytes
+- MAC frame information
+- Registered users, including their RNTI and IP address
 
 ---
 
 ## Status & Goals
 
-This is an **experiment**, not a finished product. Current areas of interest:
+This is an experimental implementation, not a finished product. The current
+code includes a working UHD-based SDR path, OFDM synchronization and
+modulation/demodulation, a resource grid and RB scheduler, project-specific
+MAC framing, UE registration, and a separate optional GUI.
 
-- [ ] Adaptive MCS (modulation & coding scheme)
-- [ ] LDPC / turbo FEC
-- [ ] Time & frequency synchronization robustness
-- [ ] Throughput benchmarks vs. distance
+Areas for further work include:
 
-Contributions, ideas, and results from your own hardware setups are very welcome.
+- [ ] Adaptive modulation and coding based on channel quality
+- [ ] More robust channel estimation and synchronization
+- [ ] Improved scheduling and resource-allocation policies
+- [ ] HARQ / retransmission support
+- [ ] Throughput and range benchmarks across different USRP devices
+
+Contributions, ideas, and results from your own hardware setups are welcome.
 
 ---
 
