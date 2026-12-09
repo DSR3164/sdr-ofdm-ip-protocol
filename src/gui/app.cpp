@@ -36,19 +36,19 @@ namespace
         switch (t)
         {
         case DLChannel::EMPTY_DATA:
-            return { IM_COL32(60, 60, 60, 255), "свободно (данные)" };
+            return { IM_COL32(60, 60, 60, 255), "DATA (FREE)" };
         case DLChannel::EMPTY_CTRL:
-            return { IM_COL32(90, 90, 90, 255), "свободно (ctrl)" };
+            return { IM_COL32(90, 90, 90, 255), "CTRL (FREE)" };
         case DLChannel::PILOT:
-            return { IM_COL32(230, 200, 70, 255), "пилот" };
+            return { IM_COL32(230, 200, 70, 255), "DMRS" };
         case DLChannel::GUARD:
-            return { IM_COL32(30, 30, 30, 255), "guard" };
+            return { IM_COL32(30, 30, 30, 255), "GUARD" };
         case DLChannel::DATA:
-            return { IM_COL32(150, 220, 40, 255), "данные" };
+            return { IM_COL32(150, 220, 40, 255), "DATA" };
         case DLChannel::CTRL:
-            return { IM_COL32(80, 210, 235, 255), "ctrl" };
+            return { IM_COL32(80, 210, 235, 255), "CTRL" };
         case DLChannel::SS:
-            return { IM_COL32(170, 120, 240, 255), "синхро" };
+            return { IM_COL32(170, 120, 240, 255), "SYNC" };
         }
         return { IM_COL32(255, 0, 0, 255), "?" };
     }
