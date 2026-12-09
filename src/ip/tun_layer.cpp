@@ -1,5 +1,7 @@
 #include "ip/tun_layer.hpp"
 
+#include <cstdlib>
+
 TunDevice::TunDevice(std::string name)
 {
     fd_ = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
@@ -102,6 +104,22 @@ bool TunDevice::set_ip_and_up(const std::string &ip, const std::string &netmask)
         logs::tun.error("SIOCSIFFLAGS failed on {}: {} (errno {})", name_, strerror(errno), errno);
         return false;
     }
+
+    memset(&ifr, 0, sizeof(ifr));
+    strncpy(ifr.ifr_name, get_name().c_str(), IFNAMSIZ - 1);
+    ifr.ifr_qlen = 100;
+
+    if (ioctl(sock, SIOCSIFTXQLEN, &ifr) < 0)
+        logs::tun.warn("SIOCSIFTXQLEN failed on {}: {} (errno {})", name_, strerror(errno), errno);
+    else
+        logs::tun.info("txqueuelen set to {} on {}", ifr.ifr_qlen, name_);
+
+    std::string tc_cmd = "tc qdisc replace dev " + name_ + " root fq";
+    int rc = std::system(tc_cmd.c_str());
+    if (rc != 0)
+        logs::tun.warn("Failed to set fq qdisc on {} (rc={})", name_, rc);
+    else
+        logs::tun.info("qdisc set to fq on {}", name_);
 
     logs::tun.info("Interface {} configured with IP {}/{} and brought UP", name_, ip, netmask);
     return true;

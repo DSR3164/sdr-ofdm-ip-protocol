@@ -69,8 +69,8 @@ void Grid::apply_allocations(std::span<Allocation> allocations)
         }
 
         apply_dci(result.value());
+        is_current_frame_has_allocations = true;
     }
-    is_current_frame_has_allocations = true;
 };
 
 inline void write_symbol(const std::vector<std::complex<float>> &symbol, size_t cp, int16_t *dst)
