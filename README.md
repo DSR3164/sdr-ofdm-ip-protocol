@@ -45,12 +45,12 @@ config:
 block-beta
     columns 3
 
-    TX["TX ↓"]                  space           RX["RX ↑"]
-    T1("Linux TUN: IP in")       space           R5("Linux TUN: IP out")
-    T2("MAC framing + queue")   space           R4("Reassembly + CRC")
-    T3("Scheduler + OFDM grid") space           R3("Demodulation + FEC")
-    T4("Modulation · IFFT · CP") space          R2("Sync · FFT · EQ")
-    T5("UHD TX stream")          RF["RF link"]   R1("UHD RX stream")
+    TX["TX ↓"]                         space          RX["RX ↑"]
+    T1("Read IP packets from TUN")      space          R5("Write IP packets to TUN")
+    T2("MAC framing + TX queue")        space          R4("CRC check + IP reassembly")
+    T3("RB scheduling + grid mapping") space          R3("Demodulation + FEC decoding")
+    T4("OFDM: IFFT + cyclic prefix")    space          R2("Sync · CFO correction · FFT · EQ")
+    T5("UHD TX: I/Q samples")          RF["RF link"]  R1("UHD RX: I/Q samples")
 
     T1 --> T2
     T2 --> T3
