@@ -7,7 +7,7 @@
 [![Build: CMake](https://img.shields.io/badge/Build-CMake-red.svg)](https://cmake.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-> Experimental point-to-point IP tunnel over the air using Software Defined Radio and OFDM.
+> An experimental SDR system that carries IP packets over the air using a custom OFDM modem.
 > Research/learning project — not production software.
 
 ---
@@ -35,6 +35,8 @@ for RX and TX.
 The application is split into network, scheduling, PHY/DSP, and SDR hardware
 stages. The main process starts dedicated worker threads that exchange data
 through shared queues and double buffers.
+
+The system connects Linux TUN interfaces over a radio link. It frames IP packets at the MAC layer, schedules radio resources, and uses UHD to transmit and receive I/Q samples.
 
 ```mermaid
 ---
