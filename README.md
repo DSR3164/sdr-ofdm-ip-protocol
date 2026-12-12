@@ -37,23 +37,35 @@ stages. The main process starts dedicated worker threads that exchange data
 through shared queues and double buffers.
 
 ```mermaid
-flowchart LR
-    TUN["Linux TUN interface"]
-    MAC["IP / MAC framing\nCRC16 · fragmentation · RNTI"]
-    QUEUE["TX queue"]
-    SCH["Scheduler\nRB allocation per RNTI"]
-    GRID["OFDM resource grid\nDCI + data mapping"]
-    TXDSP["TX DSP\nmodulation · IFFT · CP"]
-    SDRTX["UHD TX stream"]
-    RF["RF channel"]
-    SDRRX["UHD RX stream"]
-    RXDSP["RX DSP\nsync · CFO · FFT · equalization"]
-    DEC["DCI / data demodulation\nFEC decoding"]
-    RXMAC["MAC / IP processing\nreassembly · CRC"]
-    TUNRX["Linux TUN interface"]
+---
+config:
+  block:
+    padding: 18
+---
+block-beta
+    columns 3
 
-    TUN --> MAC --> QUEUE --> SCH --> GRID --> TXDSP --> SDRTX --> RF
-    RF --> SDRRX --> RXDSP --> DEC --> RXMAC --> TUNRX
+    TX["TX ↓"]                  space           RX["RX ↑"]
+    T1("Linux TUN: IP in")       space           R5("Linux TUN: IP out")
+    T2("MAC framing + queue")   space           R4("Reassembly + CRC")
+    T3("Scheduler + OFDM grid") space           R3("Demodulation + FEC")
+    T4("Modulation · IFFT · CP") space          R2("Sync · FFT · EQ")
+    T5("UHD TX stream")          RF["RF link"]   R1("UHD RX stream")
+
+    T1 --> T2
+    T2 --> T3
+    T3 --> T4
+    T4 --> T5
+    T5 --> RF
+    RF --> R1
+    R1 --> R2
+    R2 --> R3
+    R3 --> R4
+    R4 --> R5
+
+    style TX fill:#1d4ed8,stroke:#1d4ed8,color:#ffffff
+    style RX fill:#0f766e,stroke:#0f766e,color:#ffffff
+    style RF fill:#fc5b5b,stroke:#5e1010,color:#f2f2f2
 ```
 
 ### Main worker threads
