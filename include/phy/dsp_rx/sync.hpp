@@ -56,6 +56,8 @@ class ZCCorrFFT {
   public:
     std::vector<double> metrics_;
     ZCCorrFFT(size_t signal_length, const std::vector<std::complex<float>> &reference, size_t n_fft, size_t half);
+    std::vector<double> get_interpolated_metrics(size_t target_size) const;
+    void interpolate_metrics(std::vector<double> &out, size_t target_size) const;
 
     int find_peak(std::span<const std::complex<float>> signal, float threshold);
 };

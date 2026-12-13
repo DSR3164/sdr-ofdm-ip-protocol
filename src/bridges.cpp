@@ -153,6 +153,7 @@ int run_dsp_gui_bridge(SharedData &data, socketData &socket)
     std::vector<double> corr;
     std::vector<DLChannel> grid_;
     std::vector<std::complex<float>> symbols;
+    std::vector<std::complex<float>> channel;
     size_t last_sent = 0;
 
     while (!init && !data.stop.load() && data.is_gui_run.load())
@@ -187,8 +188,10 @@ int run_dsp_gui_bridge(SharedData &data, socketData &socket)
             server.send_frame(MsgType::ZCCorr, corr);
         else if ((last_sent == 4) && data.grid_map.read(grid_) == 0)
             server.send_frame(MsgType::Grid, grid_);
+        else if ((last_sent == 5) && data.channel.read(channel) == 0)
+            server.send_frame(MsgType::Channel, channel);
 
-        last_sent = (last_sent + 1) % 5;
+        last_sent = (last_sent + 1) % 6;
     }
 
     return 0;
@@ -436,6 +439,8 @@ int run_dsp_bridge(Buffers &bufs, socketData &socket)
                 bufs.sdr_raw.write(temp);
             else if (h.type == MsgType::Vector)
                 bufs.dsp.write(temp);
+            else if (h.type == MsgType::Channel)
+                bufs.channel.write(temp);
             else if (h.type == MsgType::CPCorr)
             {
                 std::vector<double> doub(temp.size());

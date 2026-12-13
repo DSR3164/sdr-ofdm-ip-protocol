@@ -283,6 +283,7 @@ struct SharedData {
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;
+    DoubleBuffer<std::complex<float>> channel;
     DoubleBuffer<DLChannel> grid_map;
     DoubleBuffer<double> corr;
     DoubleBuffer<double> zc;

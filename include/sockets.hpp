@@ -32,6 +32,7 @@ enum class MsgType : uint32_t
 {
     Flag,
     Spectrum,
+    Channel,
     CPCorr,
     ZCCorr,
     BER,

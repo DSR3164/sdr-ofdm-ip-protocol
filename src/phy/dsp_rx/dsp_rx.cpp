@@ -65,7 +65,8 @@ int run_dsp_rx(SharedData &data)
     int coarse = -1;
     int zc_idx = -1;
 
-    std::vector<std::complex<float>> channel_est;
+    std::vector<std::complex<float>> channel_1sym;
+    std::vector<std::complex<float>> channel(N * 14);
     const float *zptr = reinterpret_cast<const float *>(zadoff_chu.data());
     for (size_t n = 0; n < zadoff_chu.size() * 2; ++n)
         zc_energy += zptr[n] * zptr[n];
@@ -163,7 +164,8 @@ int run_dsp_rx(SharedData &data)
         for (size_t i = 0; i < static_cast<size_t>(N); ++i)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
-        ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
+        ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_1sym);
+        std::copy(channel_1sym.begin(), channel_1sym.end(), channel.begin());
 
         const uint16_t new_rnti = is_bs ? 0 : data.my_rnti.load();
         if (new_rnti != rnti)
@@ -216,7 +218,8 @@ int run_dsp_rx(SharedData &data)
                 current_symbol[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
             std::vector<std::complex<float>> current_equalized;
-            ofdm_equalize(symbol, current_symbol, current_equalized, grid, rx_config.mod, channel_est);
+            ofdm_equalize(symbol, current_symbol, current_equalized, grid, rx_config.mod, channel_1sym);
+            std::copy(channel_1sym.begin(), channel_1sym.end(), channel.begin() + symbol * channel_1sym.size());
             auto slice = grid.rb_slice(current_equalized, rb_start, rb_count);
             equalized.insert(equalized.end(), slice.begin(), slice.end());
 
@@ -224,10 +227,14 @@ int run_dsp_rx(SharedData &data)
         }
 
         data.dsp_sockets_symbols.write(equalized);
+        data.channel.write(channel);
         if (cp_idx >= 0)
             data.corr.write(corr);
         if (zc_idx >= 0)
-            data.zc.write(zc_corr_fft.metrics_);
+        {
+            auto metric = zc_corr_fft.get_interpolated_metrics(buff_size * 2);
+            data.zc.write(metric);
+        }
 
         demodulate(rx_config.mod, equalized, bits, llr);
         descramble_llr(llr);

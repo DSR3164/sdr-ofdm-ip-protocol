@@ -187,3 +187,29 @@ int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float thre
     }
     return static_cast<int>(best);
 }
+
+void ZCCorrFFT::interpolate_metrics(std::vector<double> &out, size_t target_size) const
+{
+    out.assign(target_size, 0.0f);
+    if (metrics_.empty() || decim_ == 0)
+        return;
+
+    const size_t max_blocks = std::min(metrics_.size(), target_size / decim_);
+    for (size_t i = 0; i < max_blocks; ++i)
+    {
+        std::fill_n(out.begin() + i * decim_, decim_, metrics_[i]);
+    }
+
+    const size_t rem_start = max_blocks * decim_;
+    if (rem_start < target_size && max_blocks < metrics_.size())
+    {
+        std::fill(out.begin() + rem_start, out.end(), metrics_[max_blocks]);
+    }
+}
+
+std::vector<double> ZCCorrFFT::get_interpolated_metrics(size_t target_size) const
+{
+    std::vector<double> out;
+    interpolate_metrics(out, target_size);
+    return out;
+}

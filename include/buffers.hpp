@@ -5,6 +5,7 @@
 struct Buffers {
     DoubleBuffer<std::complex<float>> sdr_raw;
     DoubleBuffer<std::complex<float>> dsp;
+    DoubleBuffer<std::complex<float>> channel;
     DoubleBuffer<double> corr;
     DoubleBuffer<double> zc;
     DoubleBuffer<uint8_t> stats;
