@@ -487,26 +487,6 @@ void Grid::build_tables_()
     }
 }
 
-static size_t rbs_from_fft(size_t n_fft)
-{
-    switch (n_fft)
-    {
-    case 128:
-        return 6;
-    case 256:
-        return 15;
-    case 512:
-        return 25;
-    case 1024:
-        return 50;
-    case 2048:
-        return 100;
-    default:
-        logs::dsp.error("Unsupported FFT size: {}. Use 128/256/512/1024/2048.", n_fft);
-        return 0;
-    }
-}
-
 Grid::Grid(const DSP &config, size_t num_symbols, size_t num_ctrl_symbols)
     : Grid(config.ofdm_cfg.n_subcarriers, config.ofdm_cfg.n_cp, config.ofdm_cfg.pilot_spacing, num_symbols, num_ctrl_symbols, (config.sample_rate / 1e3))
 {

@@ -160,6 +160,27 @@ inline const std::string status_to_string(AllocStatus status)
     }
 }
 
+inline size_t rbs_from_fft(size_t n_fft)
+{
+    switch (n_fft)
+    {
+    case 128:
+        return 6;
+    case 256:
+        return 15;
+    case 512:
+        return 25;
+    case 1024:
+        return 50;
+    case 1536:
+        return 75;
+    case 2048:
+        return 100;
+    default:
+        return 0;
+    }
+}
+
 struct DCIFields {
     static constexpr M mod = M::QPSK;
     static constexpr size_t riv_b = 16;
