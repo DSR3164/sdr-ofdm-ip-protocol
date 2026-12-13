@@ -165,10 +165,18 @@ def run_speed(args, tmp):
     time.sleep(2)
 
     print(f"=== 4. Запуск теста iperf3 ({args.ns_b} -> {args.ns_a}, {args.duration}c, {args.bitrate}) ===")
-    cmd = ip_netns_exec(
-        args.ns_b, "iperf3", "-c", args.target, "-u", "-b", args.bitrate,
-        "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
-    )
+    if (args.tcp):
+        cmd = ip_netns_exec(
+            args.ns_b, "iperf3", "-c", args.target,
+            "-C", "bbr", "-w", "512K", "-P", "2",
+            "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
+        )
+    else:
+        cmd = ip_netns_exec(
+            args.ns_b, "iperf3", "-c", args.target, "-u", "-b", args.bitrate,
+            "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
+        )
+
     try:
         with open(tmp / "iperf_client_ci.json", "wb") as jo, open(tmp / "iperf_client_ci.err", "wb") as eo:
             subprocess.run(cmd, stdin=DEVNULL, stdout=jo, stderr=eo, timeout=args.duration + 10)
@@ -243,7 +251,8 @@ def parse_args():
     s.add_argument("--min-speed", type=float)
     s.add_argument("--channel-cap", type=float)
     s.add_argument("--max-loss", type=float, default=float(env("MAX_PACKET_LOSS", "45.0")))
-    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp trace --log-tun trace"))
+    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp trace --log-tun trace --log-sched debug"))
+    s.add_argument("--tcp", action="store_true", help="Использовать TCP вместо UDP")
 
     g = sub.add_parser("ping", parents=[common])
     g.add_argument("--count", type=int, default=int(env("PING_COUNT", "1000")))
