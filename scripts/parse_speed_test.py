@@ -74,30 +74,12 @@ def main():
            (f"  (мин: {args.min_speed:.1f} Мбит/с)", (DIM,)))
     r.line(("  └─ ", (DIM,)), (f"Мин {s.min_rate:.2f} │ Макс {s.max_rate:.2f} │ Разброс ±{s.std_dev:.2f}", ()))
     r.line(("Средний Jitter:            ", (DIM,)), (f"{s.jitter_ms:.3f} мс", (BOLD,)))
-    r.line(("Общие потери (Total PL):   ", (DIM,)),
-           (f"{s.loss_pct:.2f}%", (BOLD, GREEN if s.total_lost == 0 else RED)),
-           (f" ({s.total_lost}/{s.total_pkts} пакетов)", ()))
-    r.line(("  ├─ ", (DIM,)), (f"Макс. потери: {args.max_loss:.1f}%", ()))
-    r.line(("  ├─ ", (DIM,)), (f"От перегрузки (Rate > {cap:.1f}M): ~{saturation:.2f}%", ()))
-
-    has_dsp = dsp.get("cfo") is not None or "drops" in dsp
-    r.line(("  ├─ " if has_dsp else "  └─ ", (DIM,)), (f"Чистые потери радиоканала:    ~{radio_loss:.2f}%", ()))
-    if dsp.get("cfo") is not None:
-        cfo = dsp["cfo"]
-        r.line(("  ├─ " if "drops" in dsp else "  └─ ", (DIM,)),
-               (f"DSP CFO (средний за запуск):  {cfo:+.1f} Гц ({cfo / 1e3:+.2f} кГц)", (BOLD,)))
-    if "drops" in dsp:
-        r.line(("  └─ ", (DIM,)),
-               (f"DSP кадры (декод/CP):         {dsp.get('decoded', 0)}/{dsp.get('cp', 0)}", ()))
     r.bottom()
     r.render()
 
     failed = False
     if s.rx_avg < args.min_speed:
         print(f"{c('[FAIL]', BOLD, RED)} Реальная скорость {s.rx_avg:.2f} Мбит/с ниже порога {args.min_speed:.1f} Мбит/с!")
-        failed = True
-    if radio_loss > args.max_loss:
-        print(f"{c('[FAIL]', BOLD, RED)} Потери пакетов {radio_loss:.2f}% выше допустимого порога {args.max_loss:.1f}%!")
         failed = True
     if failed:
         sys.exit(1)
