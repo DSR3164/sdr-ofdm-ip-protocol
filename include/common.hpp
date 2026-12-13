@@ -25,7 +25,7 @@ template <typename T>
 class DoubleBuffer {
   public:
     DoubleBuffer(std::string name = "", size_t reserve_size = 1920 * 2)
-        : buffer_name(name)
+        : buffer_name(std::move(name))
     {
         buff[0].resize(reserve_size);
         buff[1].resize(reserve_size);
@@ -34,90 +34,133 @@ class DoubleBuffer {
 
     int read(std::vector<T> &buffer, bool blocking = false)
     {
+        uint8_t s = state.load(std::memory_order_acquire);
         if (blocking)
         {
-            while (!ready.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
-                ready.wait(false, std::memory_order_acquire);
-            if (stopped.load())
-                return -1;
+            while (s == STATE_EMPTY)
+            {
+                state.wait(STATE_EMPTY, std::memory_order_acquire);
+                s = state.load(std::memory_order_acquire);
+            }
         }
-        else if (!ready.load(std::memory_order_acquire))
+        if (s == STATE_STOPPED || s == STATE_EMPTY)
             return -1;
+
         int ri = read_index.load(std::memory_order_relaxed);
         buffer = buff[ri];
-        ready.store(false, std::memory_order_release);
-        if (blocking)
-            ready.notify_one();
+
+        uint8_t expected = STATE_READY;
+        if (!state.compare_exchange_strong(expected, STATE_EMPTY, std::memory_order_release))
+        {
+            state.notify_all();
+            return -1;
+        }
+
+        state.notify_one();
         return 0;
     }
-    int write(std::vector<T> &buffer, bool blocking = false)
+
+    int write(const std::vector<T> &buffer, bool blocking = false)
     {
+        uint8_t s = state.load(std::memory_order_acquire);
         if (blocking)
         {
-            while (ready.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
-                ready.wait(true, std::memory_order_acquire);
-            if (stopped.load())
-                return -1;
+            while (s == STATE_READY)
+            {
+                state.wait(STATE_READY, std::memory_order_acquire);
+                s = state.load(std::memory_order_acquire);
+            }
         }
-        bool was_unread = ready.load(std::memory_order_acquire);
+        if (s == STATE_STOPPED)
+            return -1;
+
+        bool was_unread = (s == STATE_READY);
         int wi = write_index.load(std::memory_order_relaxed);
         buff[wi] = buffer;
         read_index.store(wi, std::memory_order_relaxed);
         write_index.store(wi ^ 1, std::memory_order_relaxed);
-        ready.store(true, std::memory_order_release);
-        if (blocking)
-            ready.notify_one();
+
+        uint8_t expected = s;
+        while (!state.compare_exchange_weak(expected, STATE_READY, std::memory_order_release))
+        {
+            if (expected == STATE_STOPPED)
+            {
+                state.notify_all();
+                return -1;
+            }
+        }
+
+        state.notify_one();
         if (was_unread && !buffer_name.empty())
             logs::main.debug("[{}] overwriting data detected", fmt::format(fmt::fg(fmt::color::red), "{}", buffer_name));
         return 0;
     }
+
     std::vector<T> &get_write_buffer()
     {
         int index = write_index.load(std::memory_order_relaxed);
         return buff[index];
     }
+
     int swap(bool blocking = false)
     {
+        uint8_t s = state.load(std::memory_order_acquire);
         if (blocking)
         {
-            while (ready.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
-                ready.wait(true, std::memory_order_acquire);
-            if (stopped.load())
-                return -1;
+            while (s == STATE_READY)
+            {
+                state.wait(STATE_READY, std::memory_order_acquire);
+                s = state.load(std::memory_order_acquire);
+            }
         }
-        bool was_unread = ready.load(std::memory_order_acquire);
+        if (s == STATE_STOPPED)
+            return -1;
+
+        bool was_unread = (s == STATE_READY);
         int wi = write_index.load(std::memory_order_relaxed);
         read_index.store(wi, std::memory_order_relaxed);
         write_index.store(wi ^ 1, std::memory_order_relaxed);
-        ready.store(true, std::memory_order_release);
-        if (blocking)
-            ready.notify_one();
+
+        uint8_t expected = s;
+        while (!state.compare_exchange_weak(expected, STATE_READY, std::memory_order_release))
+        {
+            if (expected == STATE_STOPPED)
+            {
+                state.notify_all();
+                return -1;
+            }
+        }
+
+        state.notify_one();
         if (was_unread && !buffer_name.empty())
             logs::main.warn("[{}] overwriting data detected", buffer_name);
         return 0;
     }
+
     bool is_ready() const
     {
-        return ready.load(std::memory_order_relaxed);
+        return state.load(std::memory_order_acquire) == STATE_READY;
     }
+
     void notify()
     {
-        ready.notify_one();
+        state.notify_all();
     }
+
     void stop()
     {
-        stopped.store(true, std::memory_order_seq_cst);
-        ready.store(false);
-        ready.notify_all();
-        ready.store(true);
-        ready.notify_all();
+        state.store(STATE_STOPPED, std::memory_order_seq_cst);
+        state.notify_all();
     }
   private:
+    static constexpr uint8_t STATE_EMPTY = 0;
+    static constexpr uint8_t STATE_READY = 1;
+    static constexpr uint8_t STATE_STOPPED = 2;
+
     std::vector<T> buff[2];
     std::atomic<int> write_index{ 0 };
     std::atomic<int> read_index{ 1 };
-    std::atomic<bool> ready{ false };
-    std::atomic<bool> stopped{ false };
+    std::atomic<uint8_t> state{ STATE_EMPTY };
     std::string buffer_name;
 };
 
