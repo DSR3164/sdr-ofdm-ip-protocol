@@ -241,6 +241,7 @@ struct SharedData {
     int tun_fd;
     std::string ip_addr;
     std::string tun_name;
+    std::atomic<uint16_t> my_rnti{ 0xFFFF };
 
     PunctConfig punct_cfg;
 
