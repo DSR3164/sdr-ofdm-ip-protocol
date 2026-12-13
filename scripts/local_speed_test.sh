@@ -7,7 +7,7 @@ BUILD_DIR="${BUILD_DIR:-$PROJECT_ROOT/build}"
 SOIP_BIN="$BUILD_DIR/soip"
 
 DURATION="${TEST_DURATION:-10}"
-TARGET_BITRATE="${TEST_BITRATE:-20M}"
+TARGET_BITRATE="${TEST_BITRATE:-25M}"
 MODULATION="${MODULATION:-QAM64}"
 ARGS="--log-dsp trace --log-tun trace"
 MIN_SPEED_MBPS="${MIN_SPEED_MBPS:-9.5}"
@@ -59,9 +59,10 @@ chmod 777 "$TEST_TMP_DIR"
 LOG_A="$TEST_TMP_DIR/soip_a_ci.log"
 LOG_B="$TEST_TMP_DIR/soip_b_ci.log"
 LOG_SERVER="$TEST_TMP_DIR/iperf_server_ci.log"
+LOG_CLIENT="$TEST_TMP_DIR/iperf_client_ci.log"
 JSON_OUT="$TEST_TMP_DIR/iperf_client_ci.json"
 LOG_CLIENT_ERR="$TEST_TMP_DIR/iperf_client_ci.err"
-IPERF_TIMEOUT=$((DURATION + 10))
+IPERF_TIMEOUT=$((DURATION + 15))
 
 export JSON_OUT MIN_SPEED_MBPS MAX_PACKET_LOSS MAX_PHYSICAL_MBPS LOG_A LOG_B
 
@@ -75,7 +76,7 @@ for ns in ns0 ns1; do
 done
 
 echo_msg "=== 2. Запуск Node A (ns0) и Node B (ns1) с модуляцией ${MODULATION} ==="
-$SUDO setsid ip netns exec ns0 stdbuf -o0 -e0 "$SOIP_BIN" -n A -m "$MODULATION" $ARGS< /dev/null > "$LOG_A" 2>&1 &
+$SUDO setsid stdbuf -o0 -e0 "$SOIP_BIN" -n A -m "$MODULATION" $ARGS< /dev/null > "$LOG_A" 2>&1 &
 PID_A=$!
 sleep 3
 
@@ -116,13 +117,23 @@ if [ "$LINK_READY" -ne 1 ]; then
 fi
 
 echo_msg "=== 3. Запуск iperf3 сервера в ns0 ==="
-$SUDO ip netns exec ns0 iperf3 -s -1 < /dev/null > "$LOG_SERVER" 2>&1 &
+$SUDO iperf3 -s -1 -J -i 1 \
+    < /dev/null > "$JSON_OUT" 2> "$LOG_SERVER" &
 sleep 2
 
 echo_msg "=== 4. Запуск теста iperf3 (ns1 -> ns0, ${DURATION}c, ${TARGET_BITRATE}) ==="
+T0=$(date +%s.%N)
+RC=0
 $SUDO timeout -k 2 "$IPERF_TIMEOUT" ip netns exec ns1 iperf3 \
-    -c 10.0.0.1 -u -b "$TARGET_BITRATE" -i 1 -R -t "$DURATION" -O 1 -J \
-    < /dev/null > "$JSON_OUT" 2> "$LOG_CLIENT_ERR" || true
+    -c 10.0.0.1 -u -b "$TARGET_BITRATE" -i 1 -t "$DURATION" -O 1 -J \
+    < /dev/null > "$LOG_CLIENT" 2> "$LOG_CLIENT_ERR" || RC=$?
+echo_msg "iperf3 rc=$RC, elapsed=$(echo "$(date +%s.%N) - $T0" | bc) s"
+
+# сервер пишет JSON только в конце теста, ждём его завершения (до 15 с)
+for _ in $(seq 1 15); do
+    pgrep -f "iperf3 -s" > /dev/null || break
+    sleep 1
+done
 
 # Остановка узлов для фиксации финальной статистики DSP
 $SUDO killall -2 soip 2>/dev/null || true

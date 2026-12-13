@@ -4,6 +4,8 @@
 #include "phy/dsp_rx/dsp_rx.hpp"
 #include "phy/dsp_rx/equalizer.hpp"
 #include "phy/dsp_rx/sync.hpp"
+#include "phy/resource_grid.hpp"
+#include "phy/scheduler.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +32,8 @@ int run_dsp_rx(SharedData &data)
     std::chrono::steady_clock::time_point end;
     auto clock = std::chrono::steady_clock::now();
     std::vector<uint8_t> bits(4000);
+    const bool is_bs = data.ip_addr.ends_with(".1");
+    uint16_t rnti = is_bs ? 0 : 0xFFFF;
 
     std::chrono::nanoseconds duration{};
 
@@ -56,9 +60,12 @@ int run_dsp_rx(SharedData &data)
     std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
     std::vector<float> llr;
     const int zc_len = static_cast<int>(zadoff_chu.size());
+    int pending_zc_idx = -1;
+    int cp_idx = -1;
+    int coarse = -1;
+    int zc_idx = -1;
 
     std::vector<std::complex<float>> channel_est;
-
     const float *zptr = reinterpret_cast<const float *>(zadoff_chu.data());
     for (size_t n = 0; n < zadoff_chu.size() * 2; ++n)
         zc_energy += zptr[n] * zptr[n];
@@ -90,14 +97,23 @@ int run_dsp_rx(SharedData &data)
         for_processing.clear();
         for_processing.insert(for_processing.end(), raw_a.begin(), raw_a.end());
         for_processing.insert(for_processing.end(), raw_b.begin(), raw_b.end());
+        data.dsp_sockets_raw.write(for_processing);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         start = std::chrono::steady_clock::now();
         std::atomic_signal_fence(std::memory_order_seq_cst);
 
-        auto cp_idx = ofdm_cp_corr(for_processing, N, CP, corr);
-        auto coarse = coarse_cfo(for_processing, cp_idx, N, CP, data.sdr.get_sample_rate());
-        int zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
+        if (pending_zc_idx < 0)
+        {
+            cp_idx = ofdm_cp_corr(for_processing, N, CP, corr);
+            coarse = coarse_cfo(for_processing, cp_idx, N, CP, data.sdr.get_sample_rate());
+            zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
+        }
+        else
+        {
+            zc_idx = pending_zc_idx;
+            pending_zc_idx = -1;
+        }
 
         data.snap.cp_found = false;
         data.snap.zc_found = (zc_idx > 0);
@@ -105,12 +121,16 @@ int run_dsp_rx(SharedData &data)
         data.snap.zc_pos = zc_idx;
 
         const size_t zc_end = zc_idx + zc_len;
-        const size_t needed_after_zc = 10 * (N + CP);
+        const size_t needed_after_zc = 13 * (N + CP);
         const size_t total_len = for_processing.size();
 
-        if (zc_idx < 0 || zc_idx >= boundary || zc_end + needed_after_zc > total_len)
+        if (zc_end + needed_after_zc > total_len)
+            pending_zc_idx = zc_idx - buff_size;
+
+        if (zc_idx < 0 || zc_idx >= boundary || pending_zc_idx >= 0)
         {
-            raw_a = std::move(raw_b);
+            if (zc_end + needed_after_zc > total_len)
+                raw_a = std::move(raw_b);
             raw_b.resize(buff_size);
             continue;
         }
@@ -146,16 +166,23 @@ int run_dsp_rx(SharedData &data)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
         ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
+
+        const uint16_t new_rnti = is_bs ? 0 : data.my_rnti.load();
+        if (new_rnti != rnti)
+        {
+            rnti = new_rnti;
+            logs::dsp.info("RNTI set to {}", rnti);
+        }
+
         size_t data_sc = grid.data_subcarriers().size();
         auto ctrl_symbols = std::span(header_symbols_equalized).first(data_sc);
-        auto dci_candidate = grid.decode_dci(ctrl_symbols, 0);
+        auto dci_candidate = grid.decode_dci(ctrl_symbols, rnti);
         if (!dci_candidate.has_value())
         {
-            logs::dsp.debug("No decoded DCI");
+            logs::dsp.trace("No decoded DCI");
             skip();
             continue;
         }
-        data.dsp_sockets_raw.write(for_processing);
 
         auto &dci = dci_candidate.value();
         auto mod = dci.mod;
@@ -209,7 +236,6 @@ int run_dsp_rx(SharedData &data)
 
         llr.resize(packet_bits);
 
-        logs::dsp.debug("RX equalized={} re, llr_after_demod={}", equalized.size(), llr.size());
         data.phy_ip.write(llr, true);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);

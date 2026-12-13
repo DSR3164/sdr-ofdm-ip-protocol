@@ -7,6 +7,13 @@
 #include <span>
 #include <vector>
 
+struct SchedulerUser {
+    uint16_t rnti;
+    uint32_t ip;
+};
+
+std::vector<SchedulerUser> get_scheduler_users();
+
 template <std::unsigned_integral T, bool MSB_FIRST = true>
 void xor_mask(std::span<uint8_t> bytes, T mask)
 {
@@ -21,13 +28,6 @@ void xor_mask(std::span<uint8_t> bytes, T mask)
         bytes[i] ^= static_cast<uint8_t>((mask >> shift) & 0xFF);
     }
 }
-
-struct SchedulerUser {
-    uint16_t rnti;
-    uint32_t ip;
-};
-
-std::vector<SchedulerUser> get_scheduler_users();
 
 template <typename T>
 std::vector<uint8_t> byte_to_bits(const std::vector<T> &data, int16_t r)

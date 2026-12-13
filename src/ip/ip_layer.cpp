@@ -1,6 +1,4 @@
 #include "common.hpp"
-#include "sockets.hpp"
-#include "phy/dsp_common.hpp"
 #include "ip/crc.hpp"
 #include "ip/fec_codec.hpp"
 #include "ip/ip_layer.hpp"
@@ -263,8 +261,7 @@ namespace
             auto bits = encode_phy_frame(data, frame);
 
             logs::tun.trace("[TX] Size: {}", bits.size());
-            data.ip_phy.write(bits, true);
-            data.tx_queue.push({ true, UNASSIGNED_RNTI, std::move(bits) }, true);
+            data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -277,8 +274,7 @@ namespace
             return;
 
         auto bits = encode_phy_frame(data, ctrl_frame);
-        data.ip_phy.write(bits, true);
-        data.tx_queue.push({ true, BROADCAST_RNTI, std::move(bits) }, true);
+        data.tx_queue.push({ BROADCAST_RNTI, true, std::move(bits) }, true);
     }
 
     void handle_tx_data(SharedData &data, std::shared_ptr<TunDevice> tun, std::vector<uint8_t> buffer, bool is_bs, size_t mtu, uint16_t &packet_seq)
@@ -325,8 +321,7 @@ namespace
 
                 auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
                 auto bits = encode_phy_frame(data, frame);
-                data.ip_phy.write(bits, true);
-                pkt_frames.push_back({ false, my_rnti, std::move(bits) });
+                pkt_frames.push_back({ target_dest_rnti, false, std::move(bits) });
                 offset += chunk_size;
             }
 
@@ -528,9 +523,11 @@ void run_tun_tx(SharedData &data)
         std::random_device rd;
         g_state.m_ue_token = static_cast<uint32_t>(rd());
         logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_state.m_ue_token);
+        g_state.m_ue_token = static_cast<uint32_t>(rd());
+        logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_state.m_ue_token);
     }
 
-    const auto mtu = calculate_mtu(data);
+    const auto mtu = data.mtu;
     logs::tun.info("MTU: {}", mtu);
 
     if (mtu > 1)

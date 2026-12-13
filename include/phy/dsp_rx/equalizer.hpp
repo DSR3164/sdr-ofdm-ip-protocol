@@ -17,15 +17,16 @@ inline void ofdm_equalize(size_t sym, const std::vector<std::complex<float>> &in
 
     channel.assign(grid.n_fft(), std::complex<float>{});
     const std::complex<float> pilot = get_pilot(mod);
-    const auto &pilot_sc = grid.pilots();
+    const auto &pilot_sc = grid.pilots(sym);
     const auto &data_sc = grid.data_subcarriers(sym);
 
     float maximum_power = 0.0f;
     for (const size_t k : pilot_sc)
     {
-        channel[k] = input[k] / pilot;
+        channel[k] = input[k] * std::conj(generate_pilot(sym, k));
         maximum_power = std::max(maximum_power, std::norm(channel[k]));
     }
+
     for (size_t p = 0; p + 1 < pilot_sc.size(); ++p)
     {
         const size_t k1 = pilot_sc[p];

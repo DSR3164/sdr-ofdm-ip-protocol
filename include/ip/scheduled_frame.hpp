@@ -5,8 +5,8 @@
 #include <vector>
 
 struct ScheduledFrame {
-    bool is_conrol{ false };
-    uint16_t rnti{ 0 };
-    std::vector<uint8_t> payload{};
+    uint16_t rnti;
+    bool is_control_msg = false;
+    std::vector<uint8_t> payload;
     std::chrono::steady_clock::time_point enqueued{};
 };

@@ -3,7 +3,9 @@
 #include "sockets.hpp"
 #include "phy/dsp.hpp"
 #include "phy/phy_layer.hpp"
+#include "phy/scheduler.hpp"
 #include "ip/ip_layer.hpp"
+#include "ip/utils.hpp"
 #include "bridges.hpp"
 
 #include <atomic>
@@ -32,16 +34,18 @@ int main(int argc, char *argv[])
     auto cfg = parse_cli(argc, argv);
     if (!cfg)
         return 0;
+    auto config = cfg.value();
 
-    SharedData data;
-    set_cli_opts(data, *cfg);
+    SharedData data(config.dsp);
+    set_cli_opts(data, config);
 
+    data.mtu = calculate_mtu(data);
     stop_ptr = &data.stop;
     data_ptr = &data;
 
-    if (cfg->show_info)
+    if (config.show_info)
     {
-        print_channel_info(*cfg, data);
+        print_channel_info(config, data);
         if (stop_ptr)
             stop_ptr->store(true);
         if (data_ptr)
@@ -70,6 +74,7 @@ int main(int argc, char *argv[])
     ThreadJoiner rx_thread{ "tun_rx", std::jthread(run_tun_rx, std::ref(data)), "main" };
     ThreadJoiner sdr_rx{ "sdr_rx", std::jthread(run_sdr_rx, std::ref(data)), "main" };
 
+    ThreadJoiner scheduler{ "scheduler", std::jthread(run_scheduler, std::ref(data)), "main" };
     ThreadJoiner sdr_tx{ "sdr_tx", std::jthread(run_sdr_tx, std::ref(data)), "main" };
     ThreadJoiner dsp_tx{ "dsp_tx", std::jthread(run_dsp_tx, std::ref(data)), "main" };
     ThreadJoiner dsp_rx{ "dsp_rx", std::jthread(run_dsp_rx, std::ref(data)), "main" };
