@@ -198,6 +198,54 @@ inline float coarse_cfo(std::vector<std::complex<float>> &r, int max_index, int 
     return cfo_hz;
 }
 
+inline int refine_cp_corr(const std::vector<std::complex<float>> &r, int N, int Lcp, int center, int radius)
+{
+    const int size = static_cast<int>(r.size());
+    const int start_d = std::max(0, center - radius);
+    const int end_d = std::min(size - N - Lcp - 1, center + radius);
+
+    if (start_d > end_d)
+        return center;
+
+    std::complex<double> P = 0.0;
+    double R = 0.0;
+    double R_cp = 0.0;
+
+    for (int i = 0; i < Lcp; ++i)
+    {
+        P += r[start_d + i] * std::conj(r[start_d + i + N]);
+        R += std::norm(r[start_d + i + N]);
+        R_cp += std::norm(r[start_d + i]);
+    }
+
+    double max_metric = -1.0;
+    int best_d = center;
+
+    for (int d = start_d; d <= end_d; ++d)
+    {
+        const double denom = 0.5 * (R_cp + R);
+        const double metric = std::norm(P) / (denom * denom + 1e-12);
+
+        if (metric > max_metric && metric > 0.85)
+        {
+            max_metric = metric;
+            best_d = d;
+        }
+
+        if (d == end_d)
+            break;
+
+        P -= r[d] * std::conj(r[d + N]);
+        P += r[d + Lcp] * std::conj(r[d + N + Lcp]);
+        R -= std::norm(r[d + N]);
+        R += std::norm(r[d + N + Lcp]);
+        R_cp -= std::norm(r[d]);
+        R_cp += std::norm(r[d + Lcp]);
+    }
+
+    return best_d;
+}
+
 inline int zc_sync_full(const std::vector<std::complex<float>> &for_ofdm, const std::vector<std::complex<float>> &zadoff_chu, const float zc_energy, std::vector<double> &plato, float threshold)
 {
     auto N = zadoff_chu.size();
