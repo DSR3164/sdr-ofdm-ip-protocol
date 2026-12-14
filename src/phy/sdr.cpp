@@ -79,7 +79,8 @@ bool SDR::init()
         return false;
     }
 
-    double bandwidth = 2.0 * (std::abs(cfg.lo_offset) + (cfg.sample_rate / 2.0)) * 1.15;
+    double useful_bw = cfg.num_rbs * 12.0 * 15e3;
+    double bandwidth = 2.0 * (std::abs(cfg.lo_offset) + (useful_bw / 2.0)) * 1.15;
 
     uhd::tune_request_t rx_tune(cfg.rx_freq, cfg.lo_offset);
     uhd::tune_request_t tx_tune(cfg.tx_freq, cfg.lo_offset);

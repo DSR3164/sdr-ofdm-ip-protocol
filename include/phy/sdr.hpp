@@ -78,6 +78,7 @@ struct SDRConfig {
     float tx_bandwidth = 7.68e6f;
     float rx_bandwidth = 7.68e6f;
     float lo_offset = 4e6f;
+    size_t num_rbs;
     bool init_on_start = true;
     bool exit_on_error = true;
 };

@@ -322,6 +322,7 @@ struct SharedData {
             cfg.buffer_size = static_cast<int>(cfg.sample_rate / 1e3f);
             cfg.tx_bandwidth = cfg.sample_rate;
             cfg.rx_bandwidth = cfg.sample_rate;
+            cfg.num_rbs = rbs_from_fft(dsp.ofdm_cfg.n_subcarriers);
         }
         return cfg;
     }
