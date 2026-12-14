@@ -149,7 +149,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
             return std::nullopt;
         }
     }
-    else if (result.count("rx"))
+    if (result.count("rx"))
         cfg.rx_freq = result["rx"].as<double>();
     if (result.count("tx") && !result.count("n"))
         cfg.tx_freq = result["tx"].as<double>();
@@ -190,23 +190,18 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
     if (cfg.node == Node::A)
     {
         logs::main.info("Starting node [{}]", fmt::format(fmt::fg(fmt::color::orange), "A"));
-        data.sdr.set_rx_freq(2200e6);
-        data.sdr.set_tx_freq(2300e6);
+        data.sdr.set_rx_freq(cfg.rx_freq.value_or(2800e6));
+        data.sdr.set_tx_freq(cfg.tx_freq.value_or(3200e6));
         data.ip_addr = "10.0.0.1";
     }
     else if (cfg.node == Node::B)
     {
         logs::main.info("Starting node [{}]", fmt::format(fmt::fg(fmt::color::orange), "B"));
-        data.sdr.set_rx_freq(2300e6);
-        data.sdr.set_tx_freq(2200e6);
+        data.sdr.set_rx_freq(cfg.tx_freq.value_or(3200e6));
+        data.sdr.set_tx_freq(cfg.rx_freq.value_or(2800e6));
         data.ip_addr = "10.0.0.2";
     }
     logs::dsp.info("Set {} modulation", mod_to_string(cfg.dsp.ofdm_cfg.mod));
-
-    if (cfg.rx_freq)
-        data.sdr.set_rx_freq(*cfg.rx_freq);
-    if (cfg.tx_freq)
-        data.sdr.set_tx_freq(*cfg.tx_freq);
 
     if (cfg.rx_gain)
         data.sdr.set_rx_gain(*cfg.rx_gain);
