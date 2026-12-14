@@ -404,6 +404,17 @@ namespace
 
         auto &res_buf = assembly_map[src_rnti];
 
+        if (length != payload_len)
+        {
+            logs::tun.warn(
+                "[RX] Fragment length mismatch: header={}, actual={}, seq={}",
+                length, payload_len, seq
+            );
+            res_buf.active = false;
+            res_buf.data.clear();
+            return;
+        }
+
         if (hdr.flags & FLAG_FIRST)
         {
             logs::tun.trace("Got the first fragment, seq={}, length={}", seq, length);
