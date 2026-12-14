@@ -47,6 +47,11 @@ struct JoinPayload {
     uint32_t auth_key;
 };
 
+struct DisconnectPayload {
+    uint16_t rnti;
+    uint16_t reason;
+};
+
 struct JoinAckPayload {
     uint32_t user_token;
     uint16_t assigned_rnti;

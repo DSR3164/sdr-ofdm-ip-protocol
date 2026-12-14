@@ -267,7 +267,7 @@ struct StatsHistory {
 struct SharedData {
     std::atomic<bool> stop{ false };
     std::atomic<bool> is_gui_run{ false };
-    std::atomic<uint16_t> my_rnti{ 0 };
+    std::atomic<uint16_t> my_rnti{ 0xFFFF };
 
     DSP dsp;
     Grid grid;

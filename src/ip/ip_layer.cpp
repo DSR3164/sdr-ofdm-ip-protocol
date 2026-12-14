@@ -1,6 +1,4 @@
 #include "common.hpp"
-#include "sockets.hpp"
-#include "phy/dsp_common.hpp"
 #include "ip/crc.hpp"
 #include "ip/fec_codec.hpp"
 #include "ip/ip_layer.hpp"
@@ -16,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <linux/if.h>
+#include <memory>
 #include <mutex>
 #include <netinet/in.h>
 #include <optional>
@@ -36,6 +35,8 @@ namespace
         std::unordered_map<uint16_t, ClientSession> m_clients_by_rnti;
         std::unordered_map<uint32_t, uint16_t> m_rnti_by_ip;
         uint16_t m_next_rnti = MIN_UE_RNTI;
+
+        std::unordered_map<uint16_t, std::chrono::steady_clock::time_point> m_last_disc_sent;
 
         uint16_t allocate_rnti_locked()
         {
@@ -134,9 +135,36 @@ namespace
                 std::chrono::steady_clock::now()
             };
 
+            m_last_disc_sent.erase(assigned_rnti);
             m_rnti_by_ip[assigned_ip] = assigned_rnti;
 
             return std::make_pair(assigned_rnti, assigned_ip);
+        }
+
+        void touch_client(uint16_t rnti)
+        {
+            std::scoped_lock lock(m_state_mtx);
+
+            if (m_clients_by_rnti.contains(rnti))
+                m_clients_by_rnti[rnti].last_seen = std::chrono::steady_clock::now();
+        }
+
+        void cleanup_inactive_clients(std::chrono::seconds timeout)
+        {
+            std::scoped_lock lock(m_state_mtx);
+            auto now = std::chrono::steady_clock::now();
+            auto it = m_clients_by_rnti.begin();
+            while (it != m_clients_by_rnti.end())
+            {
+                if (now - it->second.last_seen > timeout)
+                {
+                    logs::tun.info("User with ip: 10.0.0.{} and rnti: {} dissconected!", (ntohl(it->second.ip) & 0xFF), it->second.rnti);
+                    m_rnti_by_ip.erase(it->second.ip);
+                    it = m_clients_by_rnti.erase(it);
+                }
+                else
+                    ++it;
+            }
         }
 
         std::vector<ClientInfo> clients_snapshot()
@@ -150,6 +178,25 @@ namespace
                 clients.push_back({ session.rnti, session.user_token, session.ip });
 
             return clients;
+        }
+
+        bool has_client(uint16_t rnti)
+        {
+            std::scoped_lock lock(m_state_mtx);
+            return m_clients_by_rnti.contains(rnti);
+        }
+
+        bool should_send_disconnect(uint16_t rnti, std::chrono::milliseconds interval = std::chrono::milliseconds(3000))
+        {
+            std::scoped_lock lock(m_state_mtx);
+            auto now = std::chrono::steady_clock::now();
+
+            auto it = m_last_disc_sent.find(rnti);
+            if (it != m_last_disc_sent.end() && (now - it->second) < interval)
+                return false;
+
+            m_last_disc_sent[rnti] = now;
+            return true;
         }
     };
 
@@ -200,6 +247,89 @@ namespace
         return frame;
     }
 
+    void handle_tx_join(SharedData &data, uint16_t &packet_seq, std::chrono::steady_clock::time_point &last_join_send)
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (now - last_join_send > std::chrono::milliseconds(3000))
+        {
+            last_join_send = now;
+            logs::tun.debug("[UE] Sending JOIN request (token 0x{:08X})...", g_state.m_ue_token);
+
+            JoinPayload payload{ g_state.m_ue_token, 0 };
+            auto p_bytes = pack_control_payload(payload);
+            auto frame = build_l2_frame(FrameType::JOIN, UNASSIGNED_RNTI, BS_RNTI, packet_seq++, 0, p_bytes.data(), p_bytes.size());
+            auto bits = encode_phy_frame(data, frame);
+
+            logs::tun.trace("[TX] Size: {}", bits.size());
+            data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    void handle_tx_control(SharedData &data)
+    {
+        auto ctrl_frame = g_state.pop_ctrl_frame();
+        if (ctrl_frame.empty())
+            return;
+
+        auto bits = encode_phy_frame(data, ctrl_frame);
+        data.tx_queue.push({ BROADCAST_RNTI, true, std::move(bits) }, true);
+    }
+
+    void handle_tx_data(SharedData &data, std::shared_ptr<TunDevice> tun, std::vector<uint8_t> buffer, bool is_bs, size_t mtu, uint16_t &packet_seq)
+    {
+        if (!is_bs && !g_state.m_ue_registered.load())
+            return;
+        ssize_t nbytes = tun->read_packet(buffer.data(), buffer.size());
+        if (nbytes < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+            logs::tun.error("[{}] Read error {}: {}", tun->get_name(), errno, strerror(errno));
+            return;
+        }
+
+        if (nbytes > 0)
+        {
+            std::vector<uint8_t> payload(buffer.data(), buffer.data() + nbytes);
+
+            uint16_t target_dest_rnti = BS_RNTI;
+            if (is_bs && nbytes >= 20)
+            {
+                uint32_t dest_ip;
+                std::memcpy(&dest_ip, buffer.data() + 16, sizeof(dest_ip));
+                target_dest_rnti = g_state.resolve_dest_rnti(dest_ip);
+            }
+
+            auto crc = calculateCRC16(payload);
+            payload.insert(payload.end(), crc.begin(), crc.end());
+
+            size_t total_len = payload.size();
+            size_t offset = 0;
+            uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
+
+            std::vector<ScheduledFrame> pkt_frames;
+            while (offset < total_len)
+            {
+                size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
+                uint8_t hflag = 0;
+                if (offset == 0)
+                    hflag |= FLAG_FIRST;
+                if (offset + chunk_size >= total_len)
+                    hflag |= FLAG_LAST;
+
+                auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
+                auto bits = encode_phy_frame(data, frame);
+                pkt_frames.push_back({ target_dest_rnti, false, std::move(bits) });
+                offset += chunk_size;
+            }
+
+            if (!data.tx_queue.push_many(std::move(pkt_frames)))
+                logs::tun.warn("[TX] Queue full, IP packet dropped (total dropped: {})", data.tx_queue.dropped());
+        }
+    }
+
     void handle_rx_join(const uint8_t *payload_ptr, size_t payload_len)
     {
         auto join_req = unpack_control_payload<JoinPayload>(payload_ptr, payload_len);
@@ -230,7 +360,7 @@ namespace
         ack_payload.gateway = inet_addr("10.0.0.1");
 
         auto ack_bytes = pack_control_payload(ack_payload);
-        auto ack_frame = build_l2_frame(FrameType::JOIN_ACK, BS_RNTI, assigned_rnti, 0, 0, ack_bytes.data(), ack_bytes.size());
+        auto ack_frame = build_l2_frame(FrameType::JOIN_ACK, BS_RNTI, UNASSIGNED_RNTI, 0, 0, ack_bytes.data(), ack_bytes.size());
         g_state.enqueue_ctrl_frame(std::move(ack_frame));
     }
 
@@ -245,9 +375,9 @@ namespace
 
         if (ack->user_token == g_state.m_ue_token && !g_state.m_ue_registered.load())
         {
-            auto rnti = ntohs(ack->assigned_rnti);
-            g_state.m_ue_rnti = rnti;
-            data.my_rnti.store(rnti);
+            uint16_t assigned = ntohs(ack->assigned_rnti);
+            g_state.m_ue_rnti = assigned;
+            data.my_rnti.store(assigned);
 
             in_addr ip_addr_struct{ ack->assigned_ip };
             in_addr mask_addr_struct{ ack->netmask };
@@ -269,11 +399,6 @@ namespace
 
     void handle_rx_data(SharedData &data, TunDevice &tun, const std::string &tun_name, std::unordered_map<uint16_t, ReassemblyBuffer> &assembly_map, const FrameHeader &hdr, const uint8_t *payload_ptr, size_t payload_len, uint16_t src_rnti, uint16_t dest_rnti, bool is_bs)
     {
-        uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
-
-        if (dest_rnti != my_rnti && dest_rnti != BROADCAST_RNTI)
-            return;
-
         uint16_t seq = ntohs(hdr.seq);
         auto &res_buf = assembly_map[src_rnti];
 
@@ -304,6 +429,7 @@ namespace
             {
                 auto crc_rx = std::vector<uint8_t>(full_packet.end() - 2, full_packet.end());
                 full_packet.erase(full_packet.end() - 2, full_packet.end());
+                g_state.touch_client(src_rnti);
 
                 if (calculateCRC16(full_packet) == crc_rx)
                 {
@@ -323,6 +449,44 @@ namespace
             res_buf.active = false;
             res_buf.data.clear();
         }
+    }
+
+    void handle_rx_disconnect(SharedData &data, uint16_t dest_rnti, std::unordered_map<uint16_t, ReassemblyBuffer> &assembly_map, const uint8_t *payload_ptr, size_t payload_len)
+    {
+        auto disc = unpack_control_payload<DisconnectPayload>(payload_ptr, payload_len);
+        if (!disc)
+        {
+            logs::tun.debug("[UE] Invalid DISCONNECT payload or CRC mismatch, dropping");
+            return;
+        }
+
+        uint16_t my_rnti = g_state.m_ue_rnti.load();
+        if (!g_state.m_ue_registered.load() || dest_rnti != my_rnti || ntohs(disc->rnti) != my_rnti)
+            return;
+
+        logs::tun.warn("[UE] Received DISCONNECT from BS (RNTI: {}), resetting state", my_rnti);
+
+        assembly_map.clear();
+        g_state.m_ue_registered.store(false);
+        g_state.m_ue_rnti.store(UNASSIGNED_RNTI);
+        data.my_rnti.store(UNASSIGNED_RNTI);
+    }
+
+    bool ensure_client_registered(uint16_t src_rnti, uint8_t flags)
+    {
+        if (g_state.has_client(src_rnti))
+            return true;
+
+        if ((flags & FLAG_FIRST) && g_state.should_send_disconnect(src_rnti))
+        {
+            logs::tun.info("[BS] Unknown RNTI: {}, sending DISCONNECT", src_rnti);
+            DisconnectPayload disc_payload{ htons(src_rnti), 0 };
+            auto p_bytes = pack_control_payload(disc_payload);
+            auto disc_frame = build_l2_frame(FrameType::DISCONNECT, BS_RNTI, src_rnti, 0, 0, p_bytes.data(), p_bytes.size());
+            g_state.enqueue_ctrl_frame(std::move(disc_frame));
+        }
+
+        return false;
     }
 
 } // namespace
@@ -352,10 +516,13 @@ void run_tun_tx(SharedData &data)
             logs::tun.info("[BS] Started with IP {}, configuring NAT", data.ip_addr);
             enable_nat(data.tun_name);
         }
+        data.my_rnti.store(BS_RNTI);
     }
     else
     {
         std::random_device rd;
+        g_state.m_ue_token = static_cast<uint32_t>(rd());
+        logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_state.m_ue_token);
         g_state.m_ue_token = static_cast<uint32_t>(rd());
         logs::tun.info("[UE] Waiting for registration with BS. Token: 0x{:08X}", g_state.m_ue_token);
     }
@@ -363,64 +530,34 @@ void run_tun_tx(SharedData &data)
     const auto mtu = data.mtu;
     logs::tun.info("MTU: {}", mtu);
 
-    if (mtu > 0)
+    if (mtu > 1)
         data.tun->set_mtu(static_cast<int>(mtu - 2));
+    else
+    {
+        logs::tun.critical("[TX] MTU is too small: {} (minimum required: 2)", mtu);
+        return;
+    }
 
-    const size_t max_frame_bytes = sizeof(FrameHeader) + mtu;
-    uint8_t buffer[mtu];
+    std::vector<uint8_t> buffer(mtu, 0);
     uint16_t packet_seq = 0;
 
     auto last_join_send = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+    auto last_cleanup = std::chrono::steady_clock::now();
 
     auto tun = data.tun;
     while (!data.stop.load())
     {
-        const size_t current_bps = get_bits_per_symbol(data.dsp.ofdm_cfg.mod);
-
         if (!is_bs && !g_state.m_ue_registered.load())
         {
-            auto now = std::chrono::steady_clock::now();
-            if (now - last_join_send > std::chrono::milliseconds(3000))
-            {
-                last_join_send = now;
-                logs::tun.debug("[UE] Sending JOIN request (token 0x{:08X})...", g_state.m_ue_token);
-
-                JoinPayload payload{ g_state.m_ue_token, 0 };
-                std::vector<uint8_t> p_bytes(
-                    reinterpret_cast<uint8_t *>(&payload),
-                    reinterpret_cast<uint8_t *>(&payload) + sizeof(JoinPayload)
-                );
-
-                auto crc = calculateCRC16(p_bytes);
-                p_bytes.insert(p_bytes.end(), crc.begin(), crc.end());
-
-                FrameHeader join_hdr{};
-                join_hdr.magic = htons(FRAME_MAGIC);
-                join_hdr.type = static_cast<uint8_t>(FrameType::JOIN);
-                join_hdr.src_rnti = htons(UNASSIGNED_RNTI);
-                join_hdr.dest_rnti = htons(BS_RNTI);
-                join_hdr.seq = htons(packet_seq++);
-                join_hdr.length = htons(static_cast<uint16_t>(p_bytes.size()));
-
-                std::vector<uint8_t> frame(sizeof(FrameHeader) + p_bytes.size());
-                memcpy(frame.data(), &join_hdr, sizeof(FrameHeader));
-                memcpy(frame.data() + sizeof(FrameHeader), p_bytes.data(), p_bytes.size());
-
-                auto bits = encode_phy_frame(data, frame, current_bps);
-                data.tx_queue.push({ BS_RNTI, true, std::move(bits) }, true);
-            }
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            handle_tx_join(data, packet_seq, last_join_send);
             continue;
         }
 
-        auto ctrl_frame = g_state.pop_ctrl_frame();
-        if (!ctrl_frame.empty())
+        handle_tx_control(data);
+        if (is_bs && (std::chrono::steady_clock::now() - last_cleanup) > std::chrono::seconds(5))
         {
-            auto bits = encode_phy_frame(data, ctrl_frame, current_bps);
-            data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
-
-            continue;
+            g_state.cleanup_inactive_clients(std::chrono::seconds(15));
+            last_cleanup = std::chrono::steady_clock::now();
         }
 
         struct pollfd pfd = { tun->get_fd(), POLLIN, 0 };
@@ -437,67 +574,7 @@ void run_tun_tx(SharedData &data)
             continue;
 
         if (pfd.revents & POLLIN)
-        {
-            ssize_t nbytes = tun->read_packet(buffer, sizeof(buffer));
-            if (nbytes < 0)
-            {
-                if (errno == EAGAIN || errno == EWOULDBLOCK)
-                    continue;
-                logs::tun.error("[{}] Read error {}: {}", tun->get_name(), errno, strerror(errno));
-                continue;
-            }
-
-            if (nbytes > 0)
-            {
-                std::vector<uint8_t> payload(buffer, buffer + nbytes);
-
-                uint16_t target_dest_rnti = BS_RNTI;
-                if (is_bs && nbytes >= 20)
-                {
-                    uint32_t dest_ip = *reinterpret_cast<uint32_t *>(buffer + 16);
-                    target_dest_rnti = g_state.resolve_dest_rnti(dest_ip);
-                }
-
-                auto crc = calculateCRC16(payload);
-                payload.insert(payload.end(), crc.begin(), crc.end());
-
-                size_t total_len = payload.size();
-                size_t offset = 0;
-                uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
-
-                std::vector<ScheduledFrame> pkt_frames;
-                while (offset < total_len)
-                {
-                    size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
-                    uint8_t hflag = 0;
-                    if (offset == 0)
-                        hflag |= FLAG_FIRST;
-                    if (offset + chunk_size >= total_len)
-                        hflag |= FLAG_LAST;
-
-                    FrameHeader hdr{};
-                    hdr.magic = htons(FRAME_MAGIC);
-                    hdr.type = static_cast<uint8_t>(FrameType::DATA);
-                    hdr.src_rnti = htons(my_rnti);
-                    hdr.dest_rnti = htons(target_dest_rnti);
-                    hdr.length = htons(static_cast<uint16_t>(chunk_size));
-                    hdr.seq = htons(packet_seq++);
-                    hdr.flags = hflag;
-
-                    std::vector<uint8_t> frame;
-                    auto *hdr_ptr = reinterpret_cast<uint8_t *>(&hdr);
-                    frame.insert(frame.end(), hdr_ptr, hdr_ptr + sizeof(FrameHeader));
-                    frame.insert(frame.end(), payload.begin() + offset, payload.begin() + offset + chunk_size);
-
-                    auto bits = encode_phy_frame(data, frame, current_bps);
-                    pkt_frames.push_back({ target_dest_rnti, false, std::move(bits) });
-                    offset += chunk_size;
-                }
-
-                if (!data.tx_queue.push_many(std::move(pkt_frames)))
-                    logs::tun.warn("[TX] Queue full {}, IP packet dropped (total dropped: {})", data.tx_queue.size(), data.tx_queue.dropped());
-            }
-        }
+            handle_tx_data(data, tun, buffer, is_bs, mtu, packet_seq);
     }
 }
 
@@ -525,11 +602,21 @@ void run_tun_rx(SharedData &data)
             continue;
 
         auto t_start = std::chrono::steady_clock::now();
-        const size_t current_bps = get_bits_per_symbol(data.dsp.ofdm_cfg.mod);
-        llr = deinterleaving_float(llr, current_bps);
+        const auto received_size = llr.size();
+        llr = deinterleaving_float(llr);
+        const auto deinterleaved_size = llr.size();
         llr = depuncture(llr, data.punct_cfg);
+        const auto depunctured_size = llr.size();
         frame = viterbi_decoder_llr(llr);
         auto t_end = std::chrono::steady_clock::now();
+
+        logs::tun.trace(
+            "[RX] LLR={}, after depuncture={}, after deinterleave={}, decoded={}",
+            received_size,
+            depunctured_size,
+            deinterleaved_size,
+            frame.size()
+        );
 
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
 
@@ -550,12 +637,15 @@ void run_tun_rx(SharedData &data)
         uint16_t dest_rnti = ntohs(hdr.dest_rnti);
         uint16_t payload_len = ntohs(hdr.length);
 
-        logs::tun.trace("[TUN] Type: {}", hdr.type);
-
         if (frame.size() < sizeof(FrameHeader) + payload_len)
             continue;
 
         uint8_t *payload_ptr = frame.data() + sizeof(FrameHeader);
+        uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
+
+        bool is_for_me = (dest_rnti == my_rnti) || (dest_rnti == BROADCAST_RNTI) || (!is_bs && type == FrameType::JOIN_ACK && dest_rnti == UNASSIGNED_RNTI);
+        if (!is_for_me)
+            continue;
 
         switch (type)
         {
@@ -567,7 +657,14 @@ void run_tun_rx(SharedData &data)
             if (!is_bs)
                 handle_rx_join_ack(data, *tun, tun_name, payload_ptr, payload_len);
             break;
+        case FrameType::DISCONNECT:
+            if (is_bs)
+                continue;
+            handle_rx_disconnect(data, dest_rnti, assembly_map, payload_ptr, payload_len);
+            break;
         case FrameType::DATA:
+            if (is_bs && !ensure_client_registered(src_rnti, hdr.flags))
+                break;
             handle_rx_data(data, *tun, tun_name, assembly_map, hdr, payload_ptr, payload_len, src_rnti, dest_rnti, is_bs);
             break;
         default:

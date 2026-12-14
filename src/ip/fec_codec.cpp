@@ -150,40 +150,53 @@ std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
     return decoded_bytes;
 }
 
-std::vector<uint8_t> interleaving_(const std::vector<uint8_t> &input, size_t c)
+std::vector<uint8_t> interleaving_(const std::vector<uint8_t> &input)
 {
-    size_t n = input.size();
-    size_t r = n / c;
+    constexpr size_t C = 8;
 
-    std::vector<uint8_t> int_bits;
-    int_bits.reserve(n);
+    const size_t n = input.size();
+    const size_t rows = (n + C - 1) / C;
 
-    for (size_t i = 0; i < c; ++i)
-        for (size_t j = 0; j < r; ++j)
-            int_bits.push_back(input[j * c + i]);
+    std::vector<uint8_t> out;
+    out.reserve(n);
 
-    for (size_t k = r * c; k < n; ++k)
-        int_bits.push_back(input[k]);
+    for (size_t col = 0; col < C; ++col)
+    {
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const size_t idx = row * C + col;
 
-    return int_bits;
+            if (idx < n)
+                out.push_back(input[idx]);
+        }
+    }
+
+    return out;
 }
 
-std::vector<float> deinterleaving_float(const std::vector<float> &input, size_t c)
+std::vector<float> deinterleaving_float(const std::vector<float> &input)
 {
-    size_t n = input.size();
-    size_t r = n / c;
+    constexpr size_t C = 8;
 
-    std::vector<float> deint(n);
-    size_t idx = 0;
+    const size_t n = input.size();
+    const size_t rows = (n + C - 1) / C;
 
-    for (size_t i = 0; i < c; ++i)
-        for (size_t j = 0; j < r; ++j)
-            deint[j * c + i] = input[idx++];
+    std::vector<float> out(n);
 
-    for (size_t k = r * c; k < n; ++k)
-        deint[k] = input[idx++];
+    size_t pos = 0;
 
-    return deint;
+    for (size_t col = 0; col < C; ++col)
+    {
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const size_t idx = row * C + col;
+
+            if (idx < n)
+                out[idx] = input[pos++];
+        }
+    }
+
+    return out;
 }
 
 PunctConfig make_punct_config(CodeRate rate)
