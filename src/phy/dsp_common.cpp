@@ -58,14 +58,16 @@ std::vector<std::complex<float>> generate_zc(int L, int q)
     return zc;
 }
 
-std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count)
+std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count, float tx_scale,
+                                                    float boost)
 {
-    float scale = 16384.0f / (4.0f * std::sqrt(static_cast<float>(active_count)));
+    const float limit = 32768.0f * tx_scale;
+    float scale = limit * boost / (4.0f * std::sqrt(static_cast<float>(active_count)));
     float peak = 0.0f;
     for (size_t i = 0; i < ifft.size; ++i)
         peak = std::max({ peak, std::abs(ifft.out[i][0]), std::abs(ifft.out[i][1]) });
     if (peak > 0.0f)
-        scale = std::min(scale, 16384.0f * 0.95f / peak);
+        scale = std::min(scale, limit * 0.95f / peak);
 
     std::vector<std::complex<float>> output(ifft.size);
     for (size_t i = 0; i < ifft.size; ++i)

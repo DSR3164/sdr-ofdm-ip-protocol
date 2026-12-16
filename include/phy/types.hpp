@@ -35,6 +35,8 @@ struct DSP {
     int offset = -2;
     float sample_rate = 7.68e6f;
     float lo_offset = 6e6f;
+    float tx_scale = 0.5f;
+    float tx_boost_db = 0;
 
     struct OFDMConfig {
         Modulation mod = Modulation::QAM16;

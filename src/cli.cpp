@@ -54,6 +54,8 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("sample-rate", "SDR sample rate (Hz)", cxxopts::value<float>()->default_value("7680000"))
     ("lo-offset", "SDR LO offset (Hz)", cxxopts::value<float>()->default_value("6000000"))
     ("n-subcarriers", "Number of OFDM subcarriers", cxxopts::value<size_t>()->default_value("512"))
+    ("tx-boost-db", "Extra IFFT gain before peak limiting [0, 6] dB", cxxopts::value<float>()->default_value("0"))
+    ("tx-scale", "TX fraction of SC16 range (0, 1]", cxxopts::value<float>()->default_value("0.5"))
     ("pilot-spacing", "Pilot subcarrier spacing", cxxopts::value<size_t>()->default_value("26"))
     ("n-cp", "Cyclic prefix length", cxxopts::value<size_t>()->default_value("32"))
     ("cfo", "Initial CFO offset", cxxopts::value<float>()->default_value("0.0"))
@@ -160,6 +162,18 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("info"))
         cfg.show_info = true;
 
+    cfg.dsp.tx_boost_db = result["tx-boost-db"].as<float>();
+    if (!(cfg.dsp.tx_boost_db >= 0 && cfg.dsp.tx_boost_db <= 6))
+    {
+        std::cerr << "--tx-boost-db must be in [0, 6]" << std::endl;
+        return std::nullopt;
+    }
+    cfg.dsp.tx_scale = result["tx-scale"].as<float>();
+    if (!(cfg.dsp.tx_scale > 0 && cfg.dsp.tx_scale <= 1))
+    {
+        std::cerr << "--tx-scale must be in (0, 1]" << std::endl;
+        return std::nullopt;
+    }
     cfg.dsp.lo_offset = result["lo-offset"].as<float>();
     cfg.dsp.sample_rate = result["sample-rate"].as<float>();
     cfg.dsp.offset = result["offset"].as<int>();

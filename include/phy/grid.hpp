@@ -20,7 +20,7 @@ class Grid {
   public:
     explicit Grid(const DSP &config, size_t num_symbols = 14, size_t num_ctrl_symbols = 2);
 
-    Grid(size_t n_fft, size_t cp_len, size_t pilot_spacing, size_t num_symbols, size_t num_ctrl_symbols = 1, size_t buffer = 7680);
+    Grid(size_t n_fft, size_t cp_len, size_t pilot_spacing, size_t num_symbols, size_t num_ctrl_symbols = 1, size_t buffer = 7680, float tx_scale = 0.5f, float tx_boost_db = 0);
 
     static constexpr size_t SC_PER_RB = 12;
 
@@ -152,6 +152,7 @@ class Grid {
     size_t pilot_spacing_;
     size_t num_rbs_;
     size_t buffer_size;
+    float tx_scale_, tx_boost_;
 
     size_t num_symbols_;
     size_t num_ctrl_symbols_;

@@ -106,7 +106,7 @@ void Grid::frame(std::vector<int16_t> &buffer)
             continue;
 
         render_symbol_to_ifft(sym, plan);
-        write_symbol(scaled_ifft_output(plan, active_count()), cp_len_, buffer.data() + sym * sym_stride);
+        write_symbol(scaled_ifft_output(plan, active_count(), tx_scale_, tx_boost_), cp_len_, buffer.data() + sym * sym_stride);
     }
     reset();
 }
@@ -500,11 +500,11 @@ void Grid::build_tables_()
 }
 
 Grid::Grid(const DSP &config, size_t num_symbols, size_t num_ctrl_symbols)
-    : Grid(config.ofdm_cfg.n_subcarriers, config.ofdm_cfg.n_cp, config.ofdm_cfg.pilot_spacing, num_symbols, num_ctrl_symbols, (config.sample_rate / 1e3))
+    : Grid(config.ofdm_cfg.n_subcarriers, config.ofdm_cfg.n_cp, config.ofdm_cfg.pilot_spacing, num_symbols, num_ctrl_symbols, (config.sample_rate / 1e3), config.tx_scale, config.tx_boost_db)
 {
 }
 
-Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t num_ctrl_symbols, size_t buffer)
+Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t num_ctrl_symbols, size_t buffer, float tx_scale, float tx_boost_db)
     : n_fft_(n_fft),
       cp_len_(cp_len),
       pilot_spacing_(ps),
@@ -513,6 +513,8 @@ Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t nu
       num_ctrl_symbols_(num_ctrl_symbols),
       num_subcarriers_(num_rbs_ * SC_PER_RB),
       buffer_size(buffer),
+      tx_scale_(tx_scale),
+      tx_boost_(std::pow(10.f, tx_boost_db / 20.f)),
       samples_(num_symbols * num_subcarriers_, { 0.0f, 0.0f }),
       map_(num_symbols * num_subcarriers_, DLChannel::EMPTY_DATA),
       plan(n_fft, FFTWPlan::Inverse)
@@ -581,7 +583,7 @@ std::vector<std::complex<float>> Grid::ofdm_zadoff_chu_symbol()
     }
 
     fftwf_execute(plan.plan);
-    auto output = scaled_ifft_output(plan, length - 1);
+    auto output = scaled_ifft_output(plan, length - 1, tx_scale_, tx_boost_);
     for (auto &sample : output)
         sample = { static_cast<float>(clip(sample.real())), static_cast<float>(clip(sample.imag())) };
     return output;
