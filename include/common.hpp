@@ -47,7 +47,7 @@ class DoubleBuffer {
             return -1;
 
         int ri = read_index.load(std::memory_order_relaxed);
-        buffer = buff[ri];
+        buff[ri].swap(buffer);
 
         uint8_t expected = STATE_READY;
         if (!state.compare_exchange_strong(expected, STATE_EMPTY, std::memory_order_release))
