@@ -190,14 +190,14 @@ int run_dsp_rx(SharedData &data)
         size_t data_sc = grid.data_subcarriers().size();
         auto ctrl_symbols = std::span(header_symbols_equalized).first(data_sc);
         auto dci_candidate = grid.decode_dci(ctrl_symbols, rnti);
-        if (!dci_candidate.has_value())
+        if (dci_candidate.empty())
         {
             logs::dsp.trace("No decoded DCI");
             skip();
             continue;
         }
 
-        auto &dci = dci_candidate.value();
+        auto &dci = dci_candidate[0];
         auto mod = dci.mod;
         auto [rb_start, rb_count] = decode_riv(grid.num_rbs(), dci.riv);
         auto [sym_start, sym_count] = decode_sliv(dci.sliv);

@@ -69,7 +69,7 @@ class Grid {
     std::optional<DCI> apply_allocation(Allocation &alloc);
     void apply_dci(const DCI &dci);
     void apply_dci(std::span<const std::complex<float>> dci_symbols, size_t first_sym);
-    std::optional<DCI> decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const;
+    std::vector<DCI> decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const;
 
     DLChannel &type_at(size_t sym, size_t sc)
     {

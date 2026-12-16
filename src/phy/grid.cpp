@@ -211,30 +211,36 @@ void Grid::apply_dci(const DCI &dci)
     p.reset();
 }
 
-std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const
+std::vector<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const
 {
-    std::vector<uint8_t> bits;
-    std::vector<float> llr;
+    static std::vector<uint8_t> bits(DCIFields::total_bits);
+    static std::vector<float> llr(DCIFields::total_bits);
+    static std::vector<DCI> dcis;
+    constexpr float MIN_DCI_ENERGY = 0.05f;
 
+    dcis.reserve(dci_symbols.size() / DCIFields::num_symbols);
+    dcis.clear();
     for (size_t n = 0; n + DCIFields::num_symbols <= dci_symbols.size(); n += DCIFields::num_symbols)
     {
+        double energy = 0.0;
+
+        for (const auto &s : dci_symbols.subspan(n, DCIFields::num_symbols))
+            energy += std::norm(s);
+
+        energy /= DCIFields::num_symbols;
+
+        if (energy < MIN_DCI_ENERGY)
+            continue;
+
         demodulate(DCIFields::mod, dci_symbols.subspan(n, DCIFields::num_symbols), bits, llr);
         if (bits.size() < DCIFields::total_bits)
             continue;
 
-        double energy = 0.0;
-        for (const auto &s : dci_symbols.subspan(n, DCIFields::num_symbols))
-            energy += std::norm(s);
-        energy /= DCIFields::num_symbols;
-
-        constexpr float MIN_DCI_ENERGY = 0.05f;
-        if (energy < MIN_DCI_ENERGY)
-            continue;
-
         descramble(bits);
-        const std::vector<uint8_t> payload(bits.begin(), bits.begin() + DCIFields::dci_payload_bits);
+        // const std::vector<uint8_t> payload(bits.begin(), bits.begin() + DCIFields::dci_payload_bits);
+        const std::span<const uint8_t> payload(bits.data(), DCIFields::dci_payload_bits);
         auto crc = calculateCRC16(payload);
-        auto crc_broadcast = calculateCRC16(payload);
+        auto crc_broadcast = crc;
         xor_mask(crc, rnti);
         xor_mask(crc_broadcast, DCIFields::broadcast_rnti);
         const uint32_t expected = (static_cast<uint32_t>(crc[0]) << 8) | crc[1];
@@ -247,7 +253,13 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
         const uint16_t bits_count = u.read_bits(DCIFields::bits_b);
         const uint32_t rx_crc = u.read_bits(DCIFields::crc_bits);
 
-        if ((rx_crc != expected) && (rx_crc != broadcast))
+        uint16_t decoded_rnti;
+
+        if (rx_crc == expected)
+            decoded_rnti = rnti;
+        else if (rx_crc == broadcast)
+            decoded_rnti = DCIFields::broadcast_rnti;
+        else
             continue;
 
         logs::dsp.trace(
@@ -272,9 +284,9 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
         if (bits_count == 0 || bits_count > max_bits)
             continue;
 
-        return DCI{ rnti, riv, sliv, m, bits_count };
+        dcis.push_back(DCI{ decoded_rnti, riv, sliv, m, bits_count });
     }
-    return std::nullopt;
+    return dcis;
 }
 
 void Grid::apply_dci(std::span<const std::complex<float>> dci_symbols, size_t first_sym)
