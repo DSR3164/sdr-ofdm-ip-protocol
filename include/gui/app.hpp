@@ -61,7 +61,7 @@ struct WaterfallData {
 
 class App {
   public:
-    App(const std::string &title, int width, int height);
+    App(const std::string &title, int width, int height, DSP &dsp_config);
     ~App();
 
     bool is_open() { return running; }
@@ -180,6 +180,7 @@ class App {
     GridMapView view;
     SDL_Window *window;
     SDL_GLContext gl_context;
+    DSP dsp_config_;
     std::vector<WaterfallData *> gpu_waterfalls;
 
     void init_waterfall_texture(WaterfallData &waterfall);
@@ -196,4 +197,4 @@ class App {
 
 socketData choose_socket(const std::string &sock);
 
-void run_gui(Buffers &buf, std::vector<std::string> &sockets, socketData &sock, std::atomic_bool &quit);
+void run_gui(Buffers &buf, DSP &dsp_config, std::vector<std::string> &sockets, socketData &sock, std::atomic_bool &quit);

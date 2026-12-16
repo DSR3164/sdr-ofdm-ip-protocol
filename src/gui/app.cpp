@@ -177,7 +177,8 @@ void draw_grid_map(std::span<const DLChannel> map, size_t num_symbols, size_t nu
     ImGui::EndChild();
 }
 
-App::App(const std::string &title, int width, int height)
+App::App(const std::string &title, int width, int height, DSP &dsp_config)
+    : dsp_config_(dsp_config)
 {
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER);
     window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
@@ -450,7 +451,7 @@ void App::begin_debug(Buffers &data)
     ImGui::End();
 
     if (ImGui::Begin("Grid Map"))
-        draw_grid_map(map, 14, 300, view);
+        draw_grid_map(map, 14, rbs_from_fft(dsp_config_.ofdm_cfg.n_subcarriers) * 12, view);
     ImGui::End();
 
     if (ImGui::Begin("Debug Panel"))
@@ -554,9 +555,9 @@ void App::run_stats_plot(const std::deque<StatsSnapshot> &stats)
     ImGui::End();
 }
 
-void run_gui(Buffers &buf, std::vector<std::string> &sockets, socketData &sock, std::atomic_bool &quit)
+void run_gui(Buffers &buf, DSP &config, std::vector<std::string> &sockets, socketData &sock, std::atomic_bool &quit)
 {
-    App app("SOIP", 1280, 720);
+    App app("SOIP", 1280, 720, config);
 
     while (app.is_open())
     {
