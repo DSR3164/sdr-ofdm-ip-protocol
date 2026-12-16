@@ -254,7 +254,7 @@ int run_dsp_rx(SharedData &data)
 
         llr.resize(packet_bits);
 
-        data.phy_ip.write(llr, true);
+        data.phy_ip.write(llr);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         end = std::chrono::steady_clock::now();
