@@ -47,8 +47,8 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("m,modulation", "Modulation scheme (BPSK, QPSK, QAM16, QAM64)", cxxopts::value<std::string>()->default_value("QAM64"))
     ("rate", "FEC code rate (1/2 or 3/4)", cxxopts::value<std::string>()->default_value("3/4"))
     ("n,node", "Base Node settings (A / B)", cxxopts::value<std::string>())
-    ("r,rx", "Set RX frequency (Hz)", cxxopts::value<double>()->implicit_value("2200000000"))
-    ("t,tx", "Set TX frequency (Hz)", cxxopts::value<double>()->implicit_value("2230000000"))
+    ("r,rx", "Set RX frequency (Hz)", cxxopts::value<double>())
+    ("t,tx", "Set TX frequency (Hz)", cxxopts::value<double>())
     ("rg,rxgain", "Set RX Gain (dB)", cxxopts::value<float>()->default_value("25.0"))
     ("tg,txgain", "Set TX Gain (dB)", cxxopts::value<float>()->default_value("45.0"))
     ("sample-rate", "SDR sample rate (Hz)", cxxopts::value<float>()->default_value("7680000"))
@@ -131,12 +131,6 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
         return std::nullopt;
     }
 
-    if (result.count("n") && (result.count("rx") || result.count("tx")))
-    {
-        std::cerr << "Cannot use --node together with --rx/--tx" << std::endl;
-        return std::nullopt;
-    }
-
     if (result.count("n"))
     {
         const auto &node = result["n"].as<std::string>();
@@ -152,7 +146,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     }
     if (result.count("rx"))
         cfg.rx_freq = result["rx"].as<double>();
-    if (result.count("tx") && !result.count("n"))
+    if (result.count("tx"))
         cfg.tx_freq = result["tx"].as<double>();
 
     if (result.count("rxgain"))
@@ -205,12 +199,12 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
     }
     logs::dsp.info("Set {} modulation", mod_to_string(cfg.dsp.ofdm_cfg.mod));
 
-    if (cfg.rx_gain)
+    if (cfg.rx_gain.has_value())
         data.sdr.set_rx_gain(*cfg.rx_gain);
-    if (cfg.tx_gain)
+    if (cfg.tx_gain.has_value())
         data.sdr.set_tx_gain(*cfg.tx_gain);
 
-    if (cfg.ip)
+    if (cfg.ip.has_value())
         data.ip_addr = *cfg.ip;
 }
 
