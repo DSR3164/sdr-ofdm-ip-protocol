@@ -85,6 +85,18 @@ class App {
     int selected_socket_idx = -1;
 
     template <typename T, typename R>
+    void begin_plot_1d(const std::string &label, std::vector<R> data)
+    {
+        PlotSpec<T> plot_1d;
+        if (ImPlot::BeginPlot(label.c_str(), ImVec2(ImGui::GetContentRegionAvail())))
+        {
+            ImPlot::SetupAxesLimits(0, data.size(), 0.0, 1.0, ImPlotCond_Once);
+            ImPlot::PlotLine(label.c_str(), data.data(), (int)data.size(), 1.0, 0.0, plot_1d.spec);
+            ImPlot::EndPlot();
+        }
+    }
+
+    template <typename T, typename R>
     void begin_plot_1d(const std::string &label, std::span<const R> data)
     {
         PlotSpec<T> plot_1d;

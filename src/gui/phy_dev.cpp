@@ -10,6 +10,7 @@ void phy_dev(App &app, Buffers &data) // Phy layer
     static std::vector<std::complex<float>> symbols(1920);
     static std::vector<std::complex<float>> raw(3840);
     static std::vector<std::complex<float>> channel(3840);
+    static std::vector<float> channel_m(3840);
     static ImPlotSpec specs;
     static ImPlotSpec specs2;
     static std::string label = "Raw signal";
@@ -27,7 +28,8 @@ void phy_dev(App &app, Buffers &data) // Phy layer
 
     data.dsp.read(symbols);
     data.sdr_raw.read(raw);
-    data.channel.read(channel);
+    if (data.channel.read(channel) == 0)
+        channel_m = get_magnitudes(channel);
 
     if (ImGui::Begin("Constellation"))
         app.begin_scatter<float, std::complex<float>>(label, symbols);
@@ -38,8 +40,11 @@ void phy_dev(App &app, Buffers &data) // Phy layer
     if (ImGui::Begin("Time domain equalized"))
         app.begin_plot_2d<float, std::complex<float>>("Time domain equalized", "I", "Q", symbols);
     ImGui::End();
+    if (ImGui::Begin("Channel [I, Q]"))
+        app.begin_plot_2d<float, std::complex<float>>("Channel [I, Q]", "I", "Q", channel);
+    ImGui::End();
     if (ImGui::Begin("Channel |H[k]|"))
-        app.begin_plot_2d<float, std::complex<float>>("Channel |H[k]|", "I", "Q", channel);
+        app.begin_plot_1d<float>("Channel |H[k]|", channel_m);
     ImGui::End();
 
     if (ImGui::Begin("Waterfall"))
