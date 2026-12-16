@@ -324,6 +324,7 @@ struct SharedData {
             cfg.rx_bandwidth = cfg.sample_rate;
             cfg.num_rbs = rbs_from_fft(dsp.ofdm_cfg.n_subcarriers);
         }
+        cfg.lo_offset = dsp.lo_offset;
         return cfg;
     }
 

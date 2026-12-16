@@ -97,6 +97,10 @@ bool SDR::init()
     usrp->set_tx_gain(cfg.tx_gain, 0);
     usrp->set_tx_bandwidth(bandwidth, 0);
 
+    logs::sdr.info("RX bandwidth: {:.3f} MHz", usrp->get_rx_bandwidth(0) / 1e6);
+    logs::sdr.info("TX bandwidth: {:.3f} MHz", usrp->get_tx_bandwidth(0) / 1e6);
+    logs::sdr.info("SDR LO offset: {:.3f} MHz", cfg.lo_offset / 1e6);
+
     if (cfg.enable_rx)
     {
         uhd::stream_args_t stream_args;

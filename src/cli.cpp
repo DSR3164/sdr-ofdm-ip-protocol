@@ -52,6 +52,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("rg,rxgain", "Set RX Gain (dB)", cxxopts::value<float>()->default_value("25.0"))
     ("tg,txgain", "Set TX Gain (dB)", cxxopts::value<float>()->default_value("45.0"))
     ("sample-rate", "SDR sample rate (Hz)", cxxopts::value<float>()->default_value("7680000"))
+    ("lo-offset", "SDR LO offset (Hz)", cxxopts::value<float>()->default_value("6000000"))
     ("n-subcarriers", "Number of OFDM subcarriers", cxxopts::value<size_t>()->default_value("512"))
     ("pilot-spacing", "Pilot subcarrier spacing", cxxopts::value<size_t>()->default_value("26"))
     ("n-cp", "Cyclic prefix length", cxxopts::value<size_t>()->default_value("32"))
@@ -165,6 +166,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("info"))
         cfg.show_info = true;
 
+    cfg.dsp.lo_offset = result["lo-offset"].as<float>();
     cfg.dsp.sample_rate = result["sample-rate"].as<float>();
     cfg.dsp.offset = result["offset"].as<int>();
     cfg.dsp.ofdm_cfg.mod = stringToModulation(result["modulation"].as<std::string>());
