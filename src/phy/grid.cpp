@@ -127,7 +127,7 @@ std::optional<DCI> Grid::apply_allocation(Allocation &alloc)
         return std::nullopt;
     }
 
-    const uint16_t bits = alloc.data_bits.size();
+    const size_t bits = alloc.data_bits.size();
 
     size_t free_re = 0;
     for (size_t sym = alloc.sym_start; sym < alloc.sym_start + alloc.sym_count; ++sym)
@@ -250,7 +250,7 @@ std::vector<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_symbo
         const uint16_t riv = u.read_bits(DCIFields::riv_b);
         const uint8_t sliv = u.read_bits(DCIFields::sliv_b);
         const uint32_t mod_val = u.read_bits(DCIFields::mod_b);
-        const uint16_t bits_count = u.read_bits(DCIFields::bits_b);
+        const uint32_t bits_count = u.read_bits(DCIFields::bits_b);
         const uint32_t rx_crc = u.read_bits(DCIFields::crc_bits);
 
         uint16_t decoded_rnti;

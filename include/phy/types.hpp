@@ -71,7 +71,7 @@ struct DCI {
     uint16_t riv = 0;
     uint8_t sliv = 0;
     Modulation mod = M::QAM64;
-    uint16_t bits = 0;
+    size_t bits = 0;
     // TODO: uint8_t mcs;
     // TODO: uint8_t harq_id;
     // TODO: uint8_t ndi;
@@ -187,7 +187,7 @@ struct DCIFields {
     static constexpr size_t riv_b = 16;
     static constexpr size_t sliv_b = 7;
     static constexpr size_t mod_b = 3;
-    static constexpr size_t bits_b = 15;
+    static constexpr size_t bits_b = 20;
     static constexpr size_t crc_bits = 16;
     static constexpr size_t dci_payload_bits = riv_b + sliv_b + mod_b + bits_b;
     static constexpr size_t total_bits = dci_payload_bits + crc_bits;
