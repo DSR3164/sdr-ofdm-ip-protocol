@@ -17,7 +17,16 @@ int main(int argc, char *argv[])
     socketData sock(false);
 
     DSP dsp_config;
-    auto cfg = parse_cli(argc, argv);
+    std::optional<CliConfig> cfg;
+    try
+    {
+        cfg = parse_cli(argc, argv);
+    }
+    catch (const std::exception &e)
+    {
+        logs::main.error("Invalid configuration: {}", e.what());
+        return 1;
+    }
 
     if (cfg.has_value())
         dsp_config = cfg.value().dsp;

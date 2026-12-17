@@ -51,6 +51,8 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("t,tx", "Set TX frequency (Hz)", cxxopts::value<double>())
     ("rg,rxgain", "Set RX Gain (dB)", cxxopts::value<float>()->default_value("25.0"))
     ("tg,txgain", "Set TX Gain (dB)", cxxopts::value<float>()->default_value("45.0"))
+    ("rb", "OFDM bandwidth preset in resource blocks (25, 50, 75, 100)", cxxopts::value<int>())
+    ("master-clock-rate", "B200 master clock in Hz (default: 2 x sample rate with RB, 0 = UHD auto)", cxxopts::value<double>())
     ("sample-rate", "SDR sample rate (Hz)", cxxopts::value<float>()->default_value("7680000"))
     ("lo-offset", "SDR LO offset (Hz)", cxxopts::value<float>()->default_value("6000000"))
     ("n-subcarriers", "Number of OFDM subcarriers", cxxopts::value<size_t>()->default_value("512"))
@@ -88,6 +90,13 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (config_explicit || std::filesystem::exists(config_path))
     {
         auto file_cfg = load_config(config_path);
+        if (result.count("rb"))
+        {
+            for (auto key : {"sample-rate", "n-subcarriers", "n-cp", "lo-offset"})
+                file_cfg.erase(key);
+        }
+        else if (result.count("sample-rate") || result.count("n-subcarriers") || result.count("n-cp"))
+            file_cfg.erase("rb");
         auto file_args = config_to_args(file_cfg);
         std::vector<const char *> merged_argv;
         merged_argv.push_back(argv[0]);
@@ -174,13 +183,42 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
         std::cerr << "--tx-scale must be in (0, 1]" << std::endl;
         return std::nullopt;
     }
-    cfg.dsp.lo_offset = result["lo-offset"].as<float>();
-    cfg.dsp.sample_rate = result["sample-rate"].as<float>();
+    if (result.count("rb"))
+    {
+        const int rb = result["rb"].as<int>();
+        if (rb != 25 && rb != 50 && rb != 75 && rb != 100)
+            throw std::invalid_argument("--rb must be 25, 50, 75 or 100");
+        if (result.count("sample-rate") || result.count("n-subcarriers") || result.count("n-cp"))
+            throw std::invalid_argument("--rb conflicts with --sample-rate, --n-subcarriers and --n-cp");
+
+        const int units = rb / 25;
+        cfg.dsp.sample_rate = units * 7.68e6f;
+        cfg.dsp.ofdm_cfg.n_subcarriers = units * 512;
+        cfg.dsp.ofdm_cfg.n_cp = units * 32;
+        cfg.dsp.lo_offset = (units + 1) * 2e6f;
+        cfg.master_clock_rate = 2 * cfg.dsp.sample_rate;
+    }
+    else
+    {
+        cfg.dsp.sample_rate = result["sample-rate"].as<float>();
+        cfg.dsp.ofdm_cfg.n_subcarriers = result["n-subcarriers"].as<size_t>();
+        cfg.dsp.ofdm_cfg.n_cp = result["n-cp"].as<size_t>();
+    }
+    if (result.count("lo-offset"))
+        cfg.dsp.lo_offset = result["lo-offset"].as<float>();
+    if (result.count("master-clock-rate"))
+        cfg.master_clock_rate = result["master-clock-rate"].as<double>();
+    if (cfg.master_clock_rate != 0)
+    {
+        const double rate = cfg.master_clock_rate;
+        const double fs = cfg.dsp.sample_rate;
+        if (!(rate >= 5e6 && rate <= 61.44e6 && fs > 0 && fs <= rate)
+            || std::abs(rate - std::round(rate / fs) * fs) > 0.5)
+            throw std::invalid_argument("--master-clock-rate must be 0 or 5e6..61.44e6 Hz and an integer multiple of --sample-rate");
+    }
     cfg.dsp.offset = result["offset"].as<int>();
     cfg.dsp.ofdm_cfg.mod = stringToModulation(result["modulation"].as<std::string>());
-    cfg.dsp.ofdm_cfg.n_subcarriers = result["n-subcarriers"].as<size_t>();
     cfg.dsp.ofdm_cfg.pilot_spacing = result["pilot-spacing"].as<size_t>();
-    cfg.dsp.ofdm_cfg.n_cp = result["n-cp"].as<size_t>();
 
     return cfg;
 }
@@ -271,6 +309,8 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
 
     section("Спектр и OFDM");
     row("Частота дискретизации", num(sample_rate / 1e6, 2) + " МГц");
+    row("LO offset", num(data.dsp.lo_offset / 1e6, 2) + " МГц");
+    row("Master clock (запрос)", cfg.master_clock_rate ? num(cfg.master_clock_rate / 1e6, 6) + " МГц" : "UHD auto");
     row("Размер FFT", std::to_string(n_fft), CYAN, "поднесущих");
     row("Циклический префикс", std::to_string(cp_len) + " отсч.", CYAN, "(" + num((static_cast<double>(cp_len) / sample_rate) * 1e6, 2) + " мкс)");
     row("Шаг поднесущих", num(subcarrier_spacing_khz, 2) + " кГц");

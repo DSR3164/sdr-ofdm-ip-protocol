@@ -1,6 +1,7 @@
 #include "logger.hpp"
 #include "phy/sdr.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <uhd/types/device_addr.hpp>
@@ -66,12 +67,20 @@ SDR::SDR(const SDRConfig &config, std::atomic<bool> &stop_condition)
  *
  * \return true on success, false if device creation failed.
  */
-bool SDR::init()
+bool SDR::init() try
 {
     if (cond.load())
         return false;
 
-    usrp = uhd::usrp::multi_usrp::make(args);
+    auto device_args = args;
+    if (cfg.master_clock_rate > 0)
+    {
+        device_args["master_clock_rate"] = fmt::format("{}", cfg.master_clock_rate);
+        logs::sdr.info("Requested master clock: {:.6f} MHz", cfg.master_clock_rate / 1e6);
+        if (cfg.master_clock_rate > 56e6)
+            logs::sdr.warn("Experimental B200 clock above the recommended 56 MHz");
+    }
+    usrp = uhd::usrp::multi_usrp::make(device_args);
 
     if (!usrp)
     {
@@ -96,6 +105,20 @@ bool SDR::init()
     usrp->set_tx_freq(tx_tune, 0);
     usrp->set_tx_gain(cfg.tx_gain, 0);
     usrp->set_tx_bandwidth(bandwidth, 0);
+
+    const double mcr = usrp->get_master_clock_rate();
+    const double rx_rate = usrp->get_rx_rate(0);
+    const double tx_rate = usrp->get_tx_rate(0);
+    logs::sdr.info("UHD actual MCR={:.6f} MHz RX={:.6f} MS/s TX={:.6f} MS/s",
+                   mcr / 1e6, rx_rate / 1e6, tx_rate / 1e6);
+    if (cfg.master_clock_rate > 0 &&
+        (std::abs(mcr - cfg.master_clock_rate) > 0.5 ||
+         std::abs(rx_rate - cfg.sample_rate) > 0.5 || std::abs(tx_rate - cfg.sample_rate) > 0.5))
+    {
+        logs::sdr.error("UHD rate mismatch, expected master clock {} Hz and samples {} Hz",
+                        cfg.master_clock_rate, cfg.sample_rate);
+        return false;
+    }
 
     logs::sdr.info("RX bandwidth: {:.3f} MHz", usrp->get_rx_bandwidth(0) / 1e6);
     logs::sdr.info("TX bandwidth: {:.3f} MHz", usrp->get_tx_bandwidth(0) / 1e6);
@@ -129,6 +152,11 @@ bool SDR::init()
     flags |= Flags::IS_ACTIVE;
 
     return true;
+}
+catch (const std::exception &e)
+{
+    logs::sdr.error("UHD initialization failed: {}", e.what());
+    return false;
 }
 
 void SDR::start_rx()

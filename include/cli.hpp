@@ -34,6 +34,7 @@ struct LogConfig {
 
 struct CliConfig {
     DSP dsp;
+    double master_clock_rate = 0;
     CodeRate code_rate = CodeRate::R_3_4;
     std::optional<Node> node;
     std::optional<double> rx_freq;
