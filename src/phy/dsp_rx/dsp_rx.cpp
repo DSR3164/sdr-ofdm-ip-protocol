@@ -60,12 +60,7 @@ int run_dsp_rx(SharedData &data)
     std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
     std::vector<float> llr;
     const int zc_len = static_cast<int>(zadoff_chu.size());
-    int pending_zc_idx = -1;
-    bool pending_cp_confirmed = false;
-    bool cp_confirmed = false;
     int cp_idx = -1;
-    int coarse = -1;
-    int zc_idx = -1;
 
     std::vector<std::complex<float>> channel_1sym;
     std::vector<std::complex<float>> channel(N * 14);
@@ -106,42 +101,28 @@ int run_dsp_rx(SharedData &data)
         start = std::chrono::steady_clock::now();
         std::atomic_signal_fence(std::memory_order_seq_cst);
 
-        int fine_cp = -1;
-
-        if (pending_zc_idx < 0)
-        {
-            zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
-            fine_cp = refine_cp_corr(for_processing, N, CP, zc_idx, CP * 1.5);
-            cp_confirmed = fine_cp >= 0;
-            zc_idx = fine_cp + (zc_idx >= 0 ? CP : 0);
-        }
-        else
-        {
-            zc_idx = pending_zc_idx;
-            cp_confirmed = pending_cp_confirmed;
-            pending_zc_idx = -1;
-            pending_cp_confirmed = false;
-        }
-
-        const size_t zc_end = zc_idx + zc_len;
-        const size_t needed_after_zc = 13 * (N + CP);
-        const size_t total_len = for_processing.size();
-
-        if (zc_idx >= 0 && zc_end + needed_after_zc > total_len)
-        {
-            pending_zc_idx = zc_idx - buff_size;
-            pending_cp_confirmed = cp_confirmed;
-        }
-
-        if (zc_idx < 0 || zc_idx >= boundary || pending_zc_idx >= 0 || !cp_confirmed)
+        int zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f, CP);
+        if (zc_idx < 0 || zc_idx >= boundary)
         {
             skip();
             continue;
         }
 
-        data.snap.cp_found = cp_confirmed;
-        data.snap.zc_found = (zc_idx >= 0);
-        data.snap.cp_pos = fine_cp + CP;
+        const int fine_cp = refine_cp_corr(for_processing, N, CP, zc_idx, CP * 1.5);
+        if (fine_cp >= 0)
+            zc_idx = fine_cp + CP;
+
+        const int first = zc_idx + zc_len + CP + dsp.offset;
+        const size_t length = (grid.num_symbols() - 1) * (N + CP) - CP;
+        if (zc_idx >= boundary || first < 0 || first + length > for_processing.size())
+        {
+            skip();
+            continue;
+        }
+
+        data.snap.cp_found = fine_cp >= 0;
+        data.snap.zc_found = true;
+        data.snap.cp_pos = fine_cp >= 0 ? fine_cp + CP : -1;
         data.snap.zc_pos = zc_idx;
         data.corr.write(corr);
         auto metric = zc_corr_fft.get_interpolated_metrics(buff_size * 2);
@@ -165,8 +146,7 @@ int run_dsp_rx(SharedData &data)
             }
         }
 
-        int next = zc_idx + zc_len + dsp.offset;
-        next += CP;
+        int next = first;
 
         for (size_t i = 0; i < static_cast<size_t>(N); ++i)
         {

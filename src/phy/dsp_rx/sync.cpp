@@ -104,7 +104,7 @@ ZCCorrFFT::ZCCorrFFT(size_t signal_length, const std::vector<std::complex<float>
         reference_spectrum_[i] = { forward_.out[i][0], -forward_.out[i][1] };
 }
 
-int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float threshold)
+int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float threshold, int min_start)
 {
     if (signal.size() <= reference_length_)
         return -1;
@@ -149,16 +149,18 @@ int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float thre
         metrics_[i] = (energy > 1e-6) ? static_cast<float>(corr_mag_sq * inv_ref / energy) : 0.0f;
     }
 
-    long coarse = -1;
     for (size_t i = 0; i + 1 < count; ++i)
         if (metrics_[i] >= threshold && (i == 0 || metrics_[i] >= metrics_[i - 1]) && metrics_[i] >= metrics_[i + 1])
         {
-            coarse = static_cast<long>(i * decim_);
-            break;
+            const int peak = refine_peak(signal, static_cast<long>(i * decim_));
+            if (peak >= min_start)
+                return peak;
         }
-    if (coarse < 0)
-        return -1;
+    return -1;
+}
 
+int ZCCorrFFT::refine_peak(std::span<const std::complex<float>> signal, long coarse) const
+{
     const long last = static_cast<long>(signal.size() - reference_length_);
     const long lo = std::max(0L, coarse - static_cast<long>(decim_));
     const long hi = std::min(last, coarse + static_cast<long>(decim_));

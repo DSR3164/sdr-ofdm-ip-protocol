@@ -38,6 +38,7 @@ size_t correlation_fft_length(size_t signal_length, size_t reference_length);
 
 class ZCCorrFFT {
   private:
+    int refine_peak(std::span<const std::complex<float>> signal, long coarse) const;
     size_t reference_length_;
     size_t max_signal_length_;
     size_t decim_;
@@ -59,7 +60,7 @@ class ZCCorrFFT {
     std::vector<double> get_interpolated_metrics(size_t target_size) const;
     void interpolate_metrics(std::vector<double> &out, size_t target_size) const;
 
-    int find_peak(std::span<const std::complex<float>> signal, float threshold);
+    int find_peak(std::span<const std::complex<float>> signal, float threshold, int min_start = 0);
 };
 
 inline int ofdm_cp_corr(const std::vector<std::complex<float>> &r, int N, int Lcp, std::vector<double> &plato)
@@ -205,7 +206,7 @@ inline int refine_cp_corr(const std::vector<std::complex<float>> &r, int N, int 
     const int end_d = std::min(size - N - Lcp - 1, center + radius);
 
     if (start_d > end_d)
-        return center;
+        return -1;
 
     std::complex<double> P = 0.0;
     double R = 0.0;
@@ -219,7 +220,7 @@ inline int refine_cp_corr(const std::vector<std::complex<float>> &r, int N, int 
     }
 
     double max_metric = -1.0;
-    int best_d = center;
+    int best_d = -1;
 
     for (int d = start_d; d <= end_d; ++d)
     {
