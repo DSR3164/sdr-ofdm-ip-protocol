@@ -14,4 +14,6 @@ class Style:
 
 
 def restore_tty():
-    os.system("stty sane opost onlcr icrnl < /dev/tty 2>/dev/null || stty sane 2>/dev/null")
+    if not os.isatty(0):
+        return
+    os.system("stty sane opost onlcr icrnl 2>/dev/null < /dev/tty || stty sane 2>/dev/null")

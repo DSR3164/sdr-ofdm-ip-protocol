@@ -201,10 +201,15 @@ def run_speed(args, tmp):
         with open(tmp / "iperf_client_ci.json", "wb") as jo, open(tmp / "iperf_client_ci.err", "wb") as eo:
             subprocess.run(cmd, stdin=DEVNULL, stdout=jo, stderr=eo, timeout=args.duration + 10)
     except subprocess.TimeoutExpired:
-        print("⚠ iperf3 не завершился за таймаут, результат может быть неполным")
+        raise TestError(f"Таймаут клиента iperf3 через {args.duration + 10} с, см. {tmp}/iperf_server_ci.log") from None
     finally:
         if server.poll() is None:
             server.terminate()
+        try:
+            server.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
 
 
 def run_ping(args, tmp):
