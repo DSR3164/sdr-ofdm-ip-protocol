@@ -435,57 +435,39 @@ AllocStatus Grid::can_allocate(const Allocation &alloc) const
 
 void Grid::reset()
 {
-    std::ranges::fill(samples_, std::complex<float>{ 0.0f, 0.0f });
-    std::ranges::fill(map_, DLChannel::EMPTY_DATA);
-    pilots_by_sym_.assign(num_symbols_, {});
-    data_by_sym_.assign(num_symbols_, {});
-    if (num_subcarriers_ == 0 || pilot_spacing_ == 0)
+    map_ = empty_map_;
+    samples_ = empty_samples_;
+}
+
+void Grid::build_tables_()
+{
+    pilots_by_sym_.resize(num_symbols_);
+    data_by_sym_.resize(num_symbols_);
+    if (num_subcarriers_ == 0 || pilot_spacing_ == 0 || num_symbols_ == 0)
         return;
 
     const size_t half = num_subcarriers_ / 2;
-    const auto pilot = get_pilot(M::BPSK);
-
-    auto pss = get_symbol_map(0);
-    std::ranges::fill(pss, DLChannel::SS);
-
-    for (size_t sym = 0; sym < num_symbols_; ++sym)
+    std::ranges::fill(get_symbol_map(0), DLChannel::SS);
+    for (size_t sym = 1; sym < num_symbols_; ++sym)
     {
         auto row = get_symbol_map(sym);
         auto samples = get_symbol_samples(sym);
-
-        if (sym == 0)
-        {
-            std::ranges::fill(row, DLChannel::SS);
-            continue;
-        }
         if (sym < num_ctrl_symbols_)
             std::ranges::fill(row, DLChannel::EMPTY_CTRL);
 
         for (size_t sc = 0; sc < num_subcarriers_; ++sc)
         {
-            if (row[sc] != DLChannel::EMPTY_CTRL && row[sc] != DLChannel::SS)
-                row[sc] = DLChannel::EMPTY_DATA;
+            const size_t k = sc_to_fft(sc);
             if (sc % pilot_spacing_ == 0 || sc == half - 1 || sc == half || sc == num_subcarriers_ - 1)
             {
                 row[sc] = DLChannel::PILOT;
-                samples[sc] = generate_pilot(sym, sc_to_fft(sc));
+                samples[sc] = generate_pilot(sym, k);
+                pilots_by_sym_[sym].push_back(k);
             }
+            else
+                data_by_sym_[sym].push_back(k);
         }
     }
-    build_tables_();
-}
-
-void Grid::build_tables_()
-{
-    for (size_t sym = 1; sym < num_symbols_; ++sym)
-        for (size_t sc = 0; sc < num_subcarriers_; ++sc)
-        {
-            const auto t = type_at(sym, sc);
-            if (t == DLChannel::PILOT)
-                pilots_by_sym_[sym].push_back(sc_to_fft(sc));
-            else if (t == DLChannel::EMPTY_DATA || t == DLChannel::EMPTY_CTRL)
-                data_by_sym_[sym].push_back(sc_to_fft(sc));
-        }
     rb_data_offset_.assign(num_rbs_ + 1, 0);
     if (num_symbols_ > num_ctrl_symbols_)
     {
@@ -518,8 +500,10 @@ Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t nu
       map_(num_symbols * num_subcarriers_, DLChannel::EMPTY_DATA),
       plan(n_fft, FFTWPlan::Inverse)
 {
-    zadoff_chu = ofdm_zadoff_chu_symbol();
-    reset();
+    zadoff_chu = build_zadoff_chu_();
+    build_tables_();
+    empty_map_ = map_;
+    empty_samples_ = samples_;
 }
 
 void Grid::build_carrier_tables_()
@@ -557,7 +541,7 @@ void Grid::build_carrier_tables_()
         data_pure_.push_back(sc_to_fft(sc));
 }
 
-std::vector<std::complex<float>> Grid::ofdm_zadoff_chu_symbol()
+std::vector<std::complex<float>> Grid::build_zadoff_chu_()
 {
     const size_t length = zc_len();
     const size_t half = length / 2;

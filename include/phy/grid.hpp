@@ -143,7 +143,7 @@ class Grid {
 
     void render_symbol_to_ifft(size_t sym, FFTWPlan &ifft) const;
     void export_to_time_domain(FFTWPlan &ifft, std::vector<int16_t> &tx_buffer) const;
-    std::vector<std::complex<float>> ofdm_zadoff_chu_symbol();
+    const std::vector<std::complex<float>> &ofdm_zadoff_chu_symbol() const noexcept { return zadoff_chu; }
 
     std::vector<DLChannel> &get_map() { return map_; }
   private:
@@ -160,6 +160,8 @@ class Grid {
 
     std::vector<std::complex<float>> samples_;
     std::vector<DLChannel> map_;
+    std::vector<DLChannel> empty_map_;
+    std::vector<std::complex<float>> empty_samples_;
 
     std::vector<size_t> rb_data_offset_;
     std::vector<size_t> pilots_uniform_;
@@ -172,6 +174,7 @@ class Grid {
     std::vector<std::vector<size_t>> data_by_sym_;
     std::vector<std::complex<float>> zadoff_chu;
     bool is_current_frame_has_allocations{ false };
+    std::vector<std::complex<float>> build_zadoff_chu_();
     void build_tables_();
     void build_carrier_tables_();
 

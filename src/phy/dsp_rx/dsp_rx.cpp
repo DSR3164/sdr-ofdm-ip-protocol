@@ -54,7 +54,7 @@ int run_dsp_rx(SharedData &data)
     equalized.reserve(buff_size * 2);
     for_processing.reserve(buff_size * 2);
 
-    std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
+    const auto &zadoff_chu = grid.ofdm_zadoff_chu_symbol();
     const int zc_len = static_cast<int>(zadoff_chu.size());
 
     std::vector<std::complex<float>> channel_1sym;
