@@ -243,7 +243,7 @@ struct SharedData {
     SDR sdr;
 
     DoubleBuffer<uint8_t> ip_phy{ "data_ip_phy" };
-    DoubleBuffer<float> phy_ip{ "data_phy_ip" };
+    DoubleBuffer<std::vector<float>> phy_ip{ "data_phy_ip" };
     DoubleBuffer<int16_t> sdr_dsp_tx{ "data_sdr_dsp_tx" };
     DoubleBuffer<int16_t> sdr_dsp_rx{ "data_sdr_dsp_rx" };
 

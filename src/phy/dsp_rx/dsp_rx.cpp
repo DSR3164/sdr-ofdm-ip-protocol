@@ -22,8 +22,6 @@ int run_dsp_rx(SharedData &data)
     auto &dsp = data.dsp;
     dsp.sample_rate = data.sdr.get_sample_rate();
     auto buff_size = data.sdr.get_buffer_size();
-    DSP::OFDMConfig rx_config;
-    rx_config.mod = Modulation::QPSK;
 
     auto &grid = data.grid;
     FFTWPlan fft(dsp.ofdm_cfg.n_subcarriers, FFTWPlan::Forward);
@@ -48,8 +46,8 @@ int run_dsp_rx(SharedData &data)
     std::vector<std::complex<float>> raw_b(buff_size);
     std::vector<std::complex<float>> header_symbols_raw(N);
     std::vector<std::complex<float>> header_symbols_equalized(N);
-    std::vector<std::complex<float>> current_symbol(N), current_equalized;
-    std::vector<uint8_t> header_bits;
+    std::vector<std::complex<float>> current_symbol(N);
+    std::vector<std::vector<std::complex<float>>> symbols(grid.num_symbols());
 
     std::vector<std::complex<float>> for_processing;
     std::vector<std::complex<float>> equalized;
@@ -57,7 +55,6 @@ int run_dsp_rx(SharedData &data)
     for_processing.reserve(buff_size * 2);
 
     std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
-    std::vector<float> llr;
     const int zc_len = static_cast<int>(zadoff_chu.size());
 
     std::vector<std::complex<float>> channel_1sym;
@@ -179,58 +176,59 @@ int run_dsp_rx(SharedData &data)
             continue;
         }
 
-        auto &dci = dci_candidate[0];
-        auto mod = dci.mod;
-        auto [rb_start, rb_count] = decode_riv(grid.num_rbs(), dci.riv);
-        auto [sym_start, sym_count] = decode_sliv(dci.sliv);
-        auto packet_bits = dci.bits;
-
-        logs::dsp.trace("Decoded DCI      RNTI = {}, {}", dci.rnti, mod_to_string(dci.mod));
-        logs::dsp.trace("Get data on sym start = {},  sym count = {}", sym_start, sym_count);
-        logs::dsp.trace("             RB start = {},   RB count = {}", rb_start, rb_count);
-        logs::dsp.trace("                 bits = {}", packet_bits);
-
-        next += N;
-        rx_config.mod = mod;
-        equalized.clear();
-
-        for (size_t symbol = sym_start; symbol < sym_start + sym_count; ++symbol)
+        for (auto &symbol : symbols)
+            symbol.clear();
+        auto &packets = data.phy_ip.get_write_buffer();
+        packets.resize(dci_candidate.size());
+        size_t count = 0;
+        for (const auto &dci : dci_candidate)
         {
-            if (static_cast<int>(for_processing.size()) - next < N + CP)
-                break;
+            auto [rb_start, rb_count] = decode_riv(grid.num_rbs(), dci.riv);
+            auto [sym_start, sym_count] = decode_sliv(dci.sliv);
 
-            next += CP;
+            logs::dsp.trace("Decoded DCI      RNTI = {}, {}", dci.rnti, mod_to_string(dci.mod));
+            logs::dsp.trace("Get data on sym start = {},  sym count = {}", sym_start, sym_count);
+            logs::dsp.trace("             RB start = {},   RB count = {}", rb_start, rb_count);
+            logs::dsp.trace("                 bits = {}", dci.bits);
 
-            for (size_t i = 0; i < static_cast<size_t>(N); ++i)
+            equalized.clear();
+            for (size_t symbol = sym_start; symbol < sym_start + sym_count; ++symbol)
             {
-                fft.in[i][0] = std::real(for_processing[next + i]);
-                fft.in[i][1] = std::imag(for_processing[next + i]);
+                auto &values = symbols[symbol];
+                if (values.empty())
+                {
+                    const size_t offset = first + (symbol - 1) * (N + CP);
+                    for (size_t i = 0; i < static_cast<size_t>(N); ++i)
+                    {
+                        fft.in[i][0] = std::real(for_processing[offset + i]);
+                        fft.in[i][1] = std::imag(for_processing[offset + i]);
+                    }
+                    fftwf_execute(fft.plan);
+                    for (size_t i = 0; i < static_cast<size_t>(N); ++i)
+                        current_symbol[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
+
+                    ofdm_equalize(symbol, current_symbol, values, grid, dci.mod, channel_1sym);
+                    if (publish_channel)
+                        std::copy(channel_1sym.begin(), channel_1sym.end(), channel.begin() + symbol * N);
+                }
+                auto slice = grid.rb_slice(values, rb_start, rb_count);
+                equalized.insert(equalized.end(), slice.begin(), slice.end());
             }
-            fftwf_execute(fft.plan);
 
-            for (size_t i = 0; i < static_cast<size_t>(N); ++i)
-                current_symbol[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
-
-            ofdm_equalize(symbol, current_symbol, current_equalized, grid, rx_config.mod, channel_1sym);
-            if (publish_channel)
-                std::copy(channel_1sym.begin(), channel_1sym.end(), channel.begin() + symbol * channel_1sym.size());
-            auto slice = grid.rb_slice(current_equalized, rb_start, rb_count);
-            equalized.insert(equalized.end(), slice.begin(), slice.end());
-
-            next += N;
+            if (dci.bits > equalized.size() * get_bits_per_symbol(dci.mod))
+                continue;
+            auto &llr = packets[count++];
+            demodulate_unweighted(dci.mod, equalized, llr);
+            if (gui && !data.dsp_sockets_symbols.is_ready())
+                data.dsp_sockets_symbols.write(std::move(equalized));
+            llr.resize(dci.bits);
+            descramble_llr(llr);
         }
-
         if (publish_channel)
             data.channel.swap();
-
-        demodulate_unweighted(rx_config.mod, equalized, llr);
-        if (gui && !data.dsp_sockets_symbols.is_ready())
-            data.dsp_sockets_symbols.write(std::move(equalized));
-        descramble_llr(llr);
-
-        llr.resize(packet_bits);
-
-        data.phy_ip.write(std::move(llr));
+        packets.resize(count);
+        if (count)
+            data.phy_ip.swap();
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         end = std::chrono::steady_clock::now();

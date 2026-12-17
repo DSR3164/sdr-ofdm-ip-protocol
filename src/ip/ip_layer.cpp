@@ -610,13 +610,22 @@ void run_tun_rx(SharedData &data)
     const std::string &tun_name = tun->get_name();
     const bool is_bs = data.ip_addr.ends_with(".1");
 
-    std::vector<float> llr;
+    std::vector<std::vector<float>> packets;
+    size_t packet = 0;
     std::vector<uint8_t> frame;
     std::unordered_map<uint16_t, ReassemblyBuffer> assembly_map;
 
     while (!data.stop.load())
     {
-        data.phy_ip.read(llr, true);
+        if (packet == packets.size())
+        {
+            if (data.phy_ip.read(packets, true) < 0)
+                break;
+            packet = 0;
+            if (packets.empty())
+                continue;
+        }
+        auto &llr = packets[packet++];
 
         if (llr.size() < sizeof(FrameHeader) * 8)
             continue;
