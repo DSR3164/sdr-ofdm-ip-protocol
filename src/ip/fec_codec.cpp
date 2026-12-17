@@ -167,22 +167,18 @@ std::vector<float> deinterleaving_float(const std::vector<float> &input)
     constexpr size_t C = 8;
 
     const size_t n = input.size();
-    const size_t rows = (n + C - 1) / C;
-
+    const size_t rows = n / C;
+    const size_t tail = n % C;
     std::vector<float> out(n);
 
-    size_t pos = 0;
-
+    std::array<size_t, C> offsets;
     for (size_t col = 0; col < C; ++col)
-    {
-        for (size_t row = 0; row < rows; ++row)
-        {
-            const size_t idx = row * C + col;
-
-            if (idx < n)
-                out[idx] = input[pos++];
-        }
-    }
+        offsets[col] = col * rows + std::min(col, tail);
+    for (size_t row = 0; row < rows; ++row)
+        for (size_t col = 0; col < C; ++col)
+            out[row * C + col] = input[offsets[col] + row];
+    for (size_t col = 0; col < tail; ++col)
+        out[rows * C + col] = input[offsets[col] + rows];
 
     return out;
 }
