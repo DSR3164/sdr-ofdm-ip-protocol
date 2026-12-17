@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
 #include <vector>
 
 std::vector<uint8_t> conv_encoder(const std::vector<uint8_t> &bytes)
@@ -65,6 +68,27 @@ std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
     history.resize(steps);
 
     constexpr float unreachable = std::numeric_limits<float>::infinity();
+#if defined(__AVX2__) && defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
+    const __m128 inf = _mm_set1_ps(unreachable);
+    __m128 metrics = _mm_setr_ps(0, unreachable, unreachable, unreachable);
+    for (size_t t = 0; t < steps; ++t)
+    {
+        const float x = llr[2 * t], y = llr[2 * t + 1];
+        const float sum = x + y;
+        const auto branch = _mm_setr_ps(-sum, sum, x, y);
+        const auto other = _mm_permute_ps(branch, _MM_SHUFFLE(2, 3, 0, 1));
+        const auto a = _mm_sub_ps(_mm_add_ps(_mm_unpacklo_ps(metrics, metrics), branch),
+                                  _mm_setr_ps(0, 0, y, x));
+        const auto b = _mm_sub_ps(_mm_add_ps(_mm_unpackhi_ps(metrics, metrics), other),
+                                  _mm_setr_ps(0, 0, x, y));
+        history[t] = _mm_movemask_ps(_mm_cmplt_ps(b, a));
+        metrics = _mm_min_ps(a, b);
+        const auto invalid = _mm_cmpge_ps(metrics, _mm_set1_ps(VINF_F));
+        if (_mm_movemask_ps(invalid))
+            metrics = _mm_blendv_ps(metrics, inf, invalid);
+    }
+    const float d0 = _mm_cvtss_f32(metrics);
+#else
     float d0 = 0, d1 = unreachable, d2 = unreachable, d3 = unreachable;
     for (size_t t = 0; t < steps; ++t)
     {
@@ -99,7 +123,7 @@ std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
                 d3 = unreachable;
         }
     }
-
+#endif
     if (d0 >= VINF_F)
         return {};
 
