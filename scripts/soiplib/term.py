@@ -1,4 +1,5 @@
 import os
+import subprocess
 
 BOLD, DIM, RED, GREEN, YELLOW, CYAN = "1", "2", "31", "32", "33", "36"
 
@@ -16,4 +17,9 @@ class Style:
 def restore_tty():
     if not os.isatty(0):
         return
-    os.system("stty sane opost onlcr icrnl 2>/dev/null < /dev/tty || stty sane 2>/dev/null")
+    try:
+        result = subprocess.run(["stty", "sane", "opost", "onlcr", "icrnl"], stderr=subprocess.DEVNULL)
+        if result.returncode:
+            subprocess.run(["stty", "sane"], stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        pass
