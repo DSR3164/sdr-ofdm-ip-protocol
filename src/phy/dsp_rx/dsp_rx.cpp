@@ -145,7 +145,7 @@ int run_dsp_rx(SharedData &data)
         data.snap.zc_pos = zc_idx;
         data.corr.write(corr);
         auto metric = zc_corr_fft.get_interpolated_metrics(buff_size * 2);
-        data.zc.write(metric);
+        data.zc.write(std::move(metric));
 
         dsp.max_index = zc_idx;
 
@@ -239,22 +239,22 @@ int run_dsp_rx(SharedData &data)
             next += N;
         }
 
-        data.dsp_sockets_symbols.write(equalized);
         data.channel.write(channel);
         if (cp_idx >= 0)
             data.corr.write(corr);
         if (zc_idx >= 0)
         {
             auto metric = zc_corr_fft.get_interpolated_metrics(buff_size * 2);
-            data.zc.write(metric);
+            data.zc.write(std::move(metric));
         }
 
         demodulate(rx_config.mod, equalized, bits, llr);
+        data.dsp_sockets_symbols.write(std::move(equalized));
         descramble_llr(llr);
 
         llr.resize(packet_bits);
 
-        data.phy_ip.write(llr);
+        data.phy_ip.write(std::move(llr));
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         end = std::chrono::steady_clock::now();

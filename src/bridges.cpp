@@ -369,11 +369,11 @@ int run_ip_brigde(Buffers &data, socketData &socket)
             switch (header.type)
             {
             case MsgType::Vector:
-                data.ip.write(bytes);
+                data.ip.write(std::move(bytes));
                 break;
 
             case MsgType::Users:
-                data.users.write(bytes);
+                data.users.write(std::move(bytes));
                 break;
 
             default:
@@ -436,24 +436,24 @@ int run_dsp_bridge(Buffers &bufs, socketData &socket)
             logs::gui.trace("RECIEVED frame from SDR, size: {}", temp.size());
             lat = 0.001 * (client.now_ns() - h.timestamp_ns) + 0.999 * lat;
             if (h.type == MsgType::Spectrum)
-                bufs.sdr_raw.write(temp);
+                bufs.sdr_raw.write(std::move(temp));
             else if (h.type == MsgType::Vector)
-                bufs.dsp.write(temp);
+                bufs.dsp.write(std::move(temp));
             else if (h.type == MsgType::Channel)
-                bufs.channel.write(temp);
+                bufs.channel.write(std::move(temp));
             else if (h.type == MsgType::CPCorr)
             {
                 std::vector<double> doub(temp.size());
                 if (!temp.empty())
                     std::memcpy(doub.data(), temp.data(), temp.size() * sizeof(std::complex<float>));
-                bufs.corr.write(doub);
+                bufs.corr.write(std::move(doub));
             }
             else if (h.type == MsgType::ZCCorr)
             {
                 std::vector<double> doub(temp.size());
                 if (!temp.empty())
                     std::memcpy(doub.data(), temp.data(), temp.size() * sizeof(std::complex<float>));
-                bufs.zc.write(doub);
+                bufs.zc.write(std::move(doub));
             }
             else if (h.type == MsgType::Grid)
             {
@@ -521,7 +521,7 @@ int run_stats_bridge(Buffers &bufs, socketData &socket)
             logs::gui.trace("RECIEVED frame from PHY, size: {}", temp.size());
             lat = 0.001 * (client.now_ns() - h.timestamp_ns) + 0.999 * lat;
             if (h.type == MsgType::Stats)
-                bufs.stats.write(temp);
+                bufs.stats.write(std::move(temp));
         }
     }
     return 0;

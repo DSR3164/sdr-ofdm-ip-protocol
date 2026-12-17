@@ -32,7 +32,7 @@ int run_dsp_tx(SharedData &data)
         data.l2_l1.notify();
 
         logs::dsp.trace("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
-        data.sdr_dsp_tx.write(buffer, true);
+        data.sdr_dsp_tx.write(std::move(buffer), true);
         allocation_map.clear();
     }
 
