@@ -1,7 +1,8 @@
-#include <bit>
 #include "logger.hpp"
 #include "phy/dsp_common.hpp"
 #include "ip/utils.hpp"
+
+#include <bit>
 
 static const std::vector<uint8_t> &scrambling_sequence(size_t length, uint16_t seed)
 {
@@ -74,8 +75,7 @@ std::vector<std::complex<float>> generate_zc(int L, int q)
     return zc;
 }
 
-std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count, float tx_scale,
-                                                    float boost)
+std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count, float tx_scale, float boost)
 {
     const float limit = 32768.0f * tx_scale;
     float scale = limit * boost / (4.0f * std::sqrt(static_cast<float>(active_count)));

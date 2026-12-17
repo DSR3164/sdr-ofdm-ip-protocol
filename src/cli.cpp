@@ -92,7 +92,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
         auto file_cfg = load_config(config_path);
         if (result.count("rb"))
         {
-            for (auto key : {"sample-rate", "n-subcarriers", "n-cp", "lo-offset"})
+            for (auto key : { "sample-rate", "n-subcarriers", "n-cp", "lo-offset" })
                 file_cfg.erase(key);
         }
         else if (result.count("sample-rate") || result.count("n-subcarriers") || result.count("n-cp"))

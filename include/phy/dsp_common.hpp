@@ -181,5 +181,4 @@ void descramble_llr(std::vector<float> &llr_values, uint16_t seed = 0xACE1);
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data);
 
 std::vector<std::complex<float>> generate_zc(int L, int q);
-std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count, float tx_scale = 0.5f,
-                                                    float boost = 1);
+std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count, float tx_scale = 0.5f, float boost = 1);

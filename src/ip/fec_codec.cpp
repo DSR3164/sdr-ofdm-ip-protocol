@@ -60,7 +60,8 @@ std::vector<uint8_t> conv_encoder(const std::vector<uint8_t> &bytes)
 #if defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
 __attribute__((optimize("no-associative-math")))
 #endif
-std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
+std::vector<uint8_t>
+viterbi_decoder_llr(const std::vector<float> &llr)
 {
     static_assert(g_1 == 7 && g_2 == 5 && n == 2 && num_states == 4);
     const size_t steps = llr.size() / 2;
@@ -77,10 +78,8 @@ std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
         const float sum = x + y;
         const auto branch = _mm_setr_ps(-sum, sum, x, y);
         const auto other = _mm_permute_ps(branch, _MM_SHUFFLE(2, 3, 0, 1));
-        const auto a = _mm_sub_ps(_mm_add_ps(_mm_unpacklo_ps(metrics, metrics), branch),
-                                  _mm_setr_ps(0, 0, y, x));
-        const auto b = _mm_sub_ps(_mm_add_ps(_mm_unpackhi_ps(metrics, metrics), other),
-                                  _mm_setr_ps(0, 0, x, y));
+        const auto a = _mm_sub_ps(_mm_add_ps(_mm_unpacklo_ps(metrics, metrics), branch), _mm_setr_ps(0, 0, y, x));
+        const auto b = _mm_sub_ps(_mm_add_ps(_mm_unpackhi_ps(metrics, metrics), other), _mm_setr_ps(0, 0, x, y));
         history[t] = _mm_movemask_ps(_mm_cmplt_ps(b, a));
         metrics = _mm_min_ps(a, b);
         const auto invalid = _mm_cmpge_ps(metrics, _mm_set1_ps(VINF_F));

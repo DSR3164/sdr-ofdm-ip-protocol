@@ -67,7 +67,8 @@ SDR::SDR(const SDRConfig &config, std::atomic<bool> &stop_condition)
  *
  * \return true on success, false if device creation failed.
  */
-bool SDR::init() try
+bool SDR::init()
+try
 {
     if (cond.load())
         return false;
@@ -109,14 +110,10 @@ bool SDR::init() try
     const double mcr = usrp->get_master_clock_rate();
     const double rx_rate = usrp->get_rx_rate(0);
     const double tx_rate = usrp->get_tx_rate(0);
-    logs::sdr.info("UHD actual MCR={:.6f} MHz RX={:.6f} MS/s TX={:.6f} MS/s",
-                   mcr / 1e6, rx_rate / 1e6, tx_rate / 1e6);
-    if (cfg.master_clock_rate > 0 &&
-        (std::abs(mcr - cfg.master_clock_rate) > 0.5 ||
-         std::abs(rx_rate - cfg.sample_rate) > 0.5 || std::abs(tx_rate - cfg.sample_rate) > 0.5))
+    logs::sdr.info("UHD actual MCR={:.6f} MHz RX={:.6f} MS/s TX={:.6f} MS/s", mcr / 1e6, rx_rate / 1e6, tx_rate / 1e6);
+    if (cfg.master_clock_rate > 0 && (std::abs(mcr - cfg.master_clock_rate) > 0.5 || std::abs(rx_rate - cfg.sample_rate) > 0.5 || std::abs(tx_rate - cfg.sample_rate) > 0.5))
     {
-        logs::sdr.error("UHD rate mismatch, expected master clock {} Hz and samples {} Hz",
-                        cfg.master_clock_rate, cfg.sample_rate);
+        logs::sdr.error("UHD rate mismatch, expected master clock {} Hz and samples {} Hz", cfg.master_clock_rate, cfg.sample_rate);
         return false;
     }
 

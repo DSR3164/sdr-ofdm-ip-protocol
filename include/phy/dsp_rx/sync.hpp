@@ -10,8 +10,7 @@
 #include <span>
 #include <vector>
 
-inline void correct_cfo(std::span<const std::complex<float>> samples, size_t first, double epsilon,
-                        std::span<std::complex<float>> output)
+inline void correct_cfo(std::span<const std::complex<float>> samples, size_t first, double epsilon, std::span<std::complex<float>> output)
 {
     constexpr size_t width = 8;
     std::array<std::complex<float>, width> phase;
