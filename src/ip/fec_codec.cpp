@@ -216,6 +216,21 @@ std::vector<float> depuncture(const std::vector<float> &llr, const PunctConfig &
     size_t periods = (llr.size() + cfg.kept - 1) / cfg.kept;
     std::vector<float> out(periods * cfg.period, 0.0f);
 
+    if (cfg.period == 6 && cfg.kept == 4 && cfg.mask == make_punct_config(CodeRate::R_3_4).mask)
+    {
+        size_t i = 0, j = 0;
+        for (; i + 4 <= llr.size(); i += 4, j += 6)
+        {
+            out[j] = llr[i];
+            out[j + 1] = llr[i + 1];
+            out[j + 3] = llr[i + 2];
+            out[j + 4] = llr[i + 3];
+        }
+        for (size_t k = 0; i < llr.size(); ++k)
+            if (cfg.mask[k])
+                out[j + k] = llr[i++];
+        return out;
+    }
     size_t in_idx = 0;
     for (size_t i = 0; i < out.size() && in_idx < llr.size(); ++i)
         if (cfg.mask[i % cfg.period])
