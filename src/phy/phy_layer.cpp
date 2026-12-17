@@ -24,7 +24,7 @@ int run_sdr_rx(SharedData &data)
         auto ret_rx = sdr.readstream(data.sdr_dsp_rx.get_write_buffer());
 
         if (ret_rx == sdr.get_buffer_size())
-            data.sdr_dsp_rx.swap(true);
+            data.sdr_dsp_rx.swap();
         else if (ret_rx < 0)
         {
             logs::sdr.warn(
