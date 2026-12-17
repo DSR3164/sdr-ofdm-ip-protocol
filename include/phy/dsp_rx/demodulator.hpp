@@ -9,7 +9,7 @@
 #include <span>
 #include <vector>
 
-inline void demodulate(Modulation mod, std::span<const std::complex<float>> symbols, std::vector<uint8_t> &bits, std::vector<float> &llr)
+inline void demodulate_unweighted(Modulation mod, std::span<const std::complex<float>> symbols, std::vector<float> &llr)
 {
     switch (mod)
     {
@@ -113,6 +113,11 @@ inline void demodulate(Modulation mod, std::span<const std::complex<float>> symb
     default:
         logs::dsp.warn("Неподдерживаемый тип демодуляции");
     }
+}
+
+inline void demodulate(Modulation mod, std::span<const std::complex<float>> symbols, std::vector<uint8_t> &bits, std::vector<float> &llr)
+{
+    demodulate_unweighted(mod, symbols, llr);
     bits.resize(llr.size());
     for (size_t i = 0; i < llr.size(); ++i)
         bits[i] = llr[i] < 0.0f ? 1 : 0;

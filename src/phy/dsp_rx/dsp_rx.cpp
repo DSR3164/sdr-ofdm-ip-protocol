@@ -31,7 +31,6 @@ int run_dsp_rx(SharedData &data)
     std::chrono::steady_clock::time_point start;
     std::chrono::steady_clock::time_point end;
     auto clock = std::chrono::steady_clock::now();
-    std::vector<uint8_t> bits(4000);
     const bool is_bs = data.ip_addr.ends_with(".1");
     uint16_t rnti = is_bs ? 0 : 0xFFFF;
 
@@ -218,7 +217,7 @@ int run_dsp_rx(SharedData &data)
             data.zc.write(std::move(metric));
         }
 
-        demodulate(rx_config.mod, equalized, bits, llr);
+        demodulate_unweighted(rx_config.mod, equalized, llr);
         data.dsp_sockets_symbols.write(std::move(equalized));
         descramble_llr(llr);
 
