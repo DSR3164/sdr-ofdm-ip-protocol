@@ -1,19 +1,40 @@
+#include <bit>
 #include "logger.hpp"
 #include "phy/dsp_common.hpp"
 #include "ip/utils.hpp"
 
-void scramble(std::vector<uint8_t> &bits, uint16_t seed)
+static const std::vector<uint8_t> &scrambling_sequence(size_t length, uint16_t seed)
 {
+    thread_local std::vector<uint8_t> sequence;
+    thread_local uint16_t cached_seed = 0;
+    thread_local uint16_t lfsr = 0;
     if (seed == 0)
         seed = 0xACE1;
-    uint16_t lfsr = seed;
-
-    for (uint8_t &bit : bits)
+    if (seed != cached_seed)
     {
-        uint16_t feedback = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
-        lfsr = (lfsr >> 1) | (feedback << 15);
-        bit ^= static_cast<uint8_t>(feedback);
+        sequence.clear();
+        cached_seed = lfsr = seed;
     }
+
+    const size_t start = sequence.size();
+    if (start < length)
+    {
+        sequence.resize(length);
+        for (size_t i = start; i < length; ++i)
+        {
+            const uint16_t feedback = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+            lfsr = (lfsr >> 1) | (feedback << 15);
+            sequence[i] = feedback;
+        }
+    }
+    return sequence;
+}
+
+void scramble(std::vector<uint8_t> &bits, uint16_t seed)
+{
+    const auto &sequence = scrambling_sequence(bits.size(), seed);
+    for (size_t i = 0; i < bits.size(); ++i)
+        bits[i] ^= sequence[i];
 }
 
 void descramble(std::vector<uint8_t> &bits, uint16_t seed)
@@ -23,16 +44,11 @@ void descramble(std::vector<uint8_t> &bits, uint16_t seed)
 
 void descramble_llr(std::vector<float> &llr_values, uint16_t seed)
 {
-    if (seed == 0)
-        seed = 0xACE1;
-    uint16_t lfsr = seed;
-
-    for (float &llr : llr_values)
+    const auto &sequence = scrambling_sequence(llr_values.size(), seed);
+    for (size_t i = 0; i < llr_values.size(); ++i)
     {
-        uint16_t feedback = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
-        lfsr = (lfsr >> 1) | (feedback << 15);
-        if (feedback)
-            llr = -llr;
+        const uint32_t sign = uint32_t(sequence[i]) << 31;
+        llr_values[i] = std::bit_cast<float>(std::bit_cast<uint32_t>(llr_values[i]) ^ sign);
     }
 }
 
