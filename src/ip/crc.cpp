@@ -14,7 +14,7 @@ namespace
         }
         return table;
     }();
-}
+} // namespace
 
 std::array<uint8_t, 2> calculateCRC16(std::span<const uint8_t> data)
 {
