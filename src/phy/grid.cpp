@@ -237,7 +237,6 @@ std::vector<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_symbo
             continue;
 
         descramble(bits);
-        // const std::vector<uint8_t> payload(bits.begin(), bits.begin() + DCIFields::dci_payload_bits);
         const std::span<const uint8_t> payload(bits.data(), DCIFields::dci_payload_bits);
         auto crc = calculateCRC16(payload);
         auto crc_broadcast = crc;
