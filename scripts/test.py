@@ -251,7 +251,7 @@ def parse_args():
     s.add_argument("--min-speed", type=float)
     s.add_argument("--channel-cap", type=float)
     s.add_argument("--max-loss", type=float, default=float(env("MAX_PACKET_LOSS", "45.0")))
-    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp trace --log-tun trace --log-sched debug"))
+    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-level info --log-main info"))
     s.add_argument("--tcp", action="store_true", help="Использовать TCP вместо UDP")
 
     g = sub.add_parser("ping", parents=[common])

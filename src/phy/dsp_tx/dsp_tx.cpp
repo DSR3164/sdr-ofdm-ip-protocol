@@ -27,7 +27,8 @@ int run_dsp_tx(SharedData &data)
         if (data.l2_l1.read(allocation_map) == 0)
             grid.apply_allocations(allocation_map);
 
-        data.grid_map.write(grid.get_map());
+        if (data.is_gui_run.load(std::memory_order_relaxed) && !data.grid_map.is_ready())
+            data.grid_map.write(grid.get_map());
         grid.frame(buffer);
         data.l2_l1.notify();
 
