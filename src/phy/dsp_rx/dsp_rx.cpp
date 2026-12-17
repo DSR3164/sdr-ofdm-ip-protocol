@@ -248,8 +248,7 @@ int run_dsp_rx(SharedData &data)
             );
         }
         data.snap.processing_time_us = duration.count() / 1e3;
-        raw_a = std::move(raw_b);
-        raw_b.resize(buff_size);
+        std::swap(raw_a, raw_b);
     }
     logs::dsp.info("Closing DSP thread");
     return 0;
