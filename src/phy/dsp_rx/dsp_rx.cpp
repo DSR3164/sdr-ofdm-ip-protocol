@@ -134,17 +134,7 @@ int run_dsp_rx(SharedData &data)
         data.snap.cfo = epsilon * data.sdr.get_sample_rate() / tau;
 
         if (std::abs(epsilon) > 1e-4)
-        {
-            float phase_step = -static_cast<float>(epsilon);
-            std::complex<float> rot(std::cos(phase_step), std::sin(phase_step));
-            std::complex<float> cur_rot(1.f, 0.f);
-
-            for (size_t n = 0; n < for_processing.size(); ++n)
-            {
-                for_processing[n] *= cur_rot;
-                cur_rot *= rot;
-            }
-        }
+            correct_cfo(std::span(for_processing).subspan(first, length), first, epsilon);
 
         int next = first;
 

@@ -4,10 +4,38 @@
 #include "phy/grid.hpp"
 #include "phy/types.hpp"
 
+#include <array>
 #include <cmath>
 #include <complex>
 #include <span>
 #include <vector>
+
+inline void correct_cfo(std::span<const std::complex<float>> samples, size_t first, double epsilon,
+                        std::span<std::complex<float>> output)
+{
+    constexpr size_t width = 8;
+    std::array<std::complex<float>, width> phase;
+    const auto step = std::polar(1.f, float(-epsilon * width));
+    for (size_t j = 0; j < width; ++j)
+        phase[j] = std::polar(1.f, float(-epsilon * (first + j)));
+
+    size_t i = 0;
+    for (; i + width <= samples.size(); i += width)
+    {
+        for (size_t j = 0; j < width; ++j)
+        {
+            output[i + j] = samples[i + j] * phase[j];
+            phase[j] *= step;
+        }
+    }
+    for (size_t j = 0; i < samples.size(); ++i, ++j)
+        output[i] = samples[i] * phase[j];
+}
+
+inline void correct_cfo(std::span<std::complex<float>> samples, size_t first, double epsilon)
+{
+    correct_cfo(samples, first, epsilon, samples);
+}
 
 inline double cfo_est(std::span<const std::complex<float>> signal, size_t zc_start, size_t following_symbols, const Grid &grid, double fallback)
 {
