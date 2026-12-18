@@ -47,12 +47,17 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("m,modulation", "Modulation scheme (BPSK, QPSK, QAM16, QAM64)", cxxopts::value<std::string>()->default_value("QAM64"))
     ("rate", "FEC code rate (1/2 or 3/4)", cxxopts::value<std::string>()->default_value("3/4"))
     ("n,node", "Base Node settings (A / B)", cxxopts::value<std::string>())
-    ("r,rx", "Set RX frequency (Hz)", cxxopts::value<double>()->implicit_value("2200000000"))
-    ("t,tx", "Set TX frequency (Hz)", cxxopts::value<double>()->implicit_value("2230000000"))
+    ("r,rx", "Set RX frequency (Hz)", cxxopts::value<double>())
+    ("t,tx", "Set TX frequency (Hz)", cxxopts::value<double>())
     ("rg,rxgain", "Set RX Gain (dB)", cxxopts::value<float>()->default_value("25.0"))
     ("tg,txgain", "Set TX Gain (dB)", cxxopts::value<float>()->default_value("45.0"))
+    ("rb", "OFDM bandwidth preset in resource blocks (25, 50, 75, 100)", cxxopts::value<int>())
+    ("master-clock-rate", "B200 master clock in Hz (default: 2 x sample rate with RB, 0 = UHD auto)", cxxopts::value<double>())
     ("sample-rate", "SDR sample rate (Hz)", cxxopts::value<float>()->default_value("7680000"))
+    ("lo-offset", "SDR LO offset (Hz)", cxxopts::value<float>()->default_value("6000000"))
     ("n-subcarriers", "Number of OFDM subcarriers", cxxopts::value<size_t>()->default_value("512"))
+    ("tx-boost-db", "Extra IFFT gain before peak limiting [0, 6] dB", cxxopts::value<float>()->default_value("0"))
+    ("tx-scale", "TX fraction of SC16 range (0, 1]", cxxopts::value<float>()->default_value("0.5"))
     ("pilot-spacing", "Pilot subcarrier spacing", cxxopts::value<size_t>()->default_value("26"))
     ("n-cp", "Cyclic prefix length", cxxopts::value<size_t>()->default_value("32"))
     ("cfo", "Initial CFO offset", cxxopts::value<float>()->default_value("0.0"))
@@ -85,6 +90,13 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (config_explicit || std::filesystem::exists(config_path))
     {
         auto file_cfg = load_config(config_path);
+        if (result.count("rb"))
+        {
+            for (auto key : { "sample-rate", "n-subcarriers", "n-cp", "lo-offset" })
+                file_cfg.erase(key);
+        }
+        else if (result.count("sample-rate") || result.count("n-subcarriers") || result.count("n-cp"))
+            file_cfg.erase("rb");
         auto file_args = config_to_args(file_cfg);
         std::vector<const char *> merged_argv;
         merged_argv.push_back(argv[0]);
@@ -130,12 +142,6 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
         return std::nullopt;
     }
 
-    if (result.count("n") && (result.count("rx") || result.count("tx")))
-    {
-        std::cerr << "Cannot use --node together with --rx/--tx" << std::endl;
-        return std::nullopt;
-    }
-
     if (result.count("n"))
     {
         const auto &node = result["n"].as<std::string>();
@@ -149,9 +155,9 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
             return std::nullopt;
         }
     }
-    else if (result.count("rx"))
+    if (result.count("rx"))
         cfg.rx_freq = result["rx"].as<double>();
-    if (result.count("tx") && !result.count("n"))
+    if (result.count("tx"))
         cfg.tx_freq = result["tx"].as<double>();
 
     if (result.count("rxgain"))
@@ -165,12 +171,54 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("info"))
         cfg.show_info = true;
 
-    cfg.dsp.sample_rate = result["sample-rate"].as<float>();
+    cfg.dsp.tx_boost_db = result["tx-boost-db"].as<float>();
+    if (!(cfg.dsp.tx_boost_db >= 0 && cfg.dsp.tx_boost_db <= 6))
+    {
+        std::cerr << "--tx-boost-db must be in [0, 6]" << std::endl;
+        return std::nullopt;
+    }
+    cfg.dsp.tx_scale = result["tx-scale"].as<float>();
+    if (!(cfg.dsp.tx_scale > 0 && cfg.dsp.tx_scale <= 1))
+    {
+        std::cerr << "--tx-scale must be in (0, 1]" << std::endl;
+        return std::nullopt;
+    }
+    if (result.count("rb"))
+    {
+        const int rb = result["rb"].as<int>();
+        if (rb != 25 && rb != 50 && rb != 75 && rb != 100)
+            throw std::invalid_argument("--rb must be 25, 50, 75 or 100");
+        if (result.count("sample-rate") || result.count("n-subcarriers") || result.count("n-cp"))
+            throw std::invalid_argument("--rb conflicts with --sample-rate, --n-subcarriers and --n-cp");
+
+        const int units = rb / 25;
+        cfg.dsp.sample_rate = units * 7.68e6f;
+        cfg.dsp.ofdm_cfg.n_subcarriers = units * 512;
+        cfg.dsp.ofdm_cfg.n_cp = units * 32;
+        cfg.dsp.lo_offset = (units + 1) * 2e6f;
+        cfg.master_clock_rate = 2 * cfg.dsp.sample_rate;
+    }
+    else
+    {
+        cfg.dsp.sample_rate = result["sample-rate"].as<float>();
+        cfg.dsp.ofdm_cfg.n_subcarriers = result["n-subcarriers"].as<size_t>();
+        cfg.dsp.ofdm_cfg.n_cp = result["n-cp"].as<size_t>();
+    }
+    if (result.count("lo-offset"))
+        cfg.dsp.lo_offset = result["lo-offset"].as<float>();
+    if (result.count("master-clock-rate"))
+        cfg.master_clock_rate = result["master-clock-rate"].as<double>();
+    if (cfg.master_clock_rate != 0)
+    {
+        const double rate = cfg.master_clock_rate;
+        const double fs = cfg.dsp.sample_rate;
+        if (!(rate >= 5e6 && rate <= 61.44e6 && fs > 0 && fs <= rate)
+            || std::abs(rate - std::round(rate / fs) * fs) > 0.5)
+            throw std::invalid_argument("--master-clock-rate must be 0 or 5e6..61.44e6 Hz and an integer multiple of --sample-rate");
+    }
     cfg.dsp.offset = result["offset"].as<int>();
     cfg.dsp.ofdm_cfg.mod = stringToModulation(result["modulation"].as<std::string>());
-    cfg.dsp.ofdm_cfg.n_subcarriers = result["n-subcarriers"].as<size_t>();
     cfg.dsp.ofdm_cfg.pilot_spacing = result["pilot-spacing"].as<size_t>();
-    cfg.dsp.ofdm_cfg.n_cp = result["n-cp"].as<size_t>();
 
     return cfg;
 }
@@ -190,37 +238,32 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
     if (cfg.node == Node::A)
     {
         logs::main.info("Starting node [{}]", fmt::format(fmt::fg(fmt::color::orange), "A"));
-        data.sdr.set_rx_freq(2200e6);
-        data.sdr.set_tx_freq(2300e6);
+        data.sdr.set_rx_freq(cfg.rx_freq.value_or(2800e6));
+        data.sdr.set_tx_freq(cfg.tx_freq.value_or(3200e6));
         data.ip_addr = "10.0.0.1";
     }
     else if (cfg.node == Node::B)
     {
         logs::main.info("Starting node [{}]", fmt::format(fmt::fg(fmt::color::orange), "B"));
-        data.sdr.set_rx_freq(2300e6);
-        data.sdr.set_tx_freq(2200e6);
+        data.sdr.set_rx_freq(cfg.tx_freq.value_or(3200e6));
+        data.sdr.set_tx_freq(cfg.rx_freq.value_or(2800e6));
         data.ip_addr = "10.0.0.2";
     }
     logs::dsp.info("Set {} modulation", mod_to_string(cfg.dsp.ofdm_cfg.mod));
 
-    if (cfg.rx_freq)
-        data.sdr.set_rx_freq(*cfg.rx_freq);
-    if (cfg.tx_freq)
-        data.sdr.set_tx_freq(*cfg.tx_freq);
-
-    if (cfg.rx_gain)
+    if (cfg.rx_gain.has_value())
         data.sdr.set_rx_gain(*cfg.rx_gain);
-    if (cfg.tx_gain)
+    if (cfg.tx_gain.has_value())
         data.sdr.set_tx_gain(*cfg.tx_gain);
 
-    if (cfg.ip)
+    if (cfg.ip.has_value())
         data.ip_addr = *cfg.ip;
 }
 
 void print_channel_info(const CliConfig &cfg, const SharedData &data)
 {
-    const auto &ofdm_cfg = data.dsp.ofdm_cfg;
-    Grid grid(ofdm_cfg);
+    const auto &config = data.dsp;
+    Grid grid(config);
 
     const size_t n_fft = grid.n_fft();
     const size_t cp_len = grid.cp_len();
@@ -266,6 +309,8 @@ void print_channel_info(const CliConfig &cfg, const SharedData &data)
 
     section("Спектр и OFDM");
     row("Частота дискретизации", num(sample_rate / 1e6, 2) + " МГц");
+    row("LO offset", num(data.dsp.lo_offset / 1e6, 2) + " МГц");
+    row("Master clock (запрос)", cfg.master_clock_rate ? num(cfg.master_clock_rate / 1e6, 6) + " МГц" : "UHD auto");
     row("Размер FFT", std::to_string(n_fft), CYAN, "поднесущих");
     row("Циклический префикс", std::to_string(cp_len) + " отсч.", CYAN, "(" + num((static_cast<double>(cp_len) / sample_rate) * 1e6, 2) + " мкс)");
     row("Шаг поднесущих", num(subcarrier_spacing_khz, 2) + " кГц");

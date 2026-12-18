@@ -34,20 +34,40 @@ def env(key: str, default: str | None = None) -> str | None:
     return os.getenv(key, default)
 
 
-MODULATION_LIMITS = {
-    "QAM256": 19.5,
-    "QAM64": 14.5,
-    "QAM16": 9.5,
-    "QPSK": 4.5,
+SPEED_AT_100_RB = {
+    "QAM256": (77, 78.5, 80),
+    "QAM64": (57, 58.5, 60),
+    "QAM16": (37, 38.5, 40),
+    "QPSK": (17, 18.5, 20),
 }
 
-def modulation_limits(modulation):
-    peak = MODULATION_LIMITS.get(modulation.upper())
 
-    if peak is None:
+def modulation_limits(modulation, soip_args):
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("-c", "--config", type=Path, default=Path("../config/sdr.conf"))
+    parser.add_argument("--rb", type=int)
+    parser.add_argument("--n-subcarriers", type=int)
+    opts, _ = parser.parse_known_args(shlex.split(soip_args))
+    config = {}
+    if opts.config.is_file():
+        for line in opts.config.read_text().splitlines():
+            key, _, value = line.partition("#")[0].partition("=")
+            config[key.strip()] = value.strip()
+
+    rb = opts.rb
+    if rb is None:
+        if opts.n_subcarriers is None and "rb" in config:
+            rb = int(config["rb"])
+        else:
+            fft = opts.n_subcarriers if opts.n_subcarriers is not None else int(config.get("n-subcarriers", 512))
+            rb = {512: 25, 1024: 50, 1536: 75, 2048: 100}.get(fft)
+    if rb not in (25, 50, 75, 100):
+        raise ValueError("Для speed ожидается 25, 50, 75 или 100 RB")
+    limits = SPEED_AT_100_RB.get(modulation.upper())
+    if limits is None:
         raise ValueError(f"Неизвестная модуляция: {modulation}")
+    return tuple(value * rb / 100 for value in limits)
 
-    return peak - 1.0, peak + 0.5, peak + 2
 
 class TestError(Exception):
     pass
@@ -165,18 +185,31 @@ def run_speed(args, tmp):
     time.sleep(2)
 
     print(f"=== 4. Запуск теста iperf3 ({args.ns_b} -> {args.ns_a}, {args.duration}c, {args.bitrate}) ===")
-    cmd = ip_netns_exec(
-        args.ns_b, "iperf3", "-c", args.target, "-u", "-b", args.bitrate,
-        "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
-    )
+    if (args.tcp):
+        cmd = ip_netns_exec(
+            args.ns_b, "iperf3", "-c", args.target,
+            "-C", "bbr", "-w", "512K", "-P", "2",
+            "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
+        )
+    else:
+        cmd = ip_netns_exec(
+            args.ns_b, "iperf3", "-c", args.target, "-u", "-b", args.bitrate,
+            "-i", "1", "-R", "-t", str(args.duration), "-O", "1", "-J",
+        )
+
     try:
         with open(tmp / "iperf_client_ci.json", "wb") as jo, open(tmp / "iperf_client_ci.err", "wb") as eo:
             subprocess.run(cmd, stdin=DEVNULL, stdout=jo, stderr=eo, timeout=args.duration + 10)
     except subprocess.TimeoutExpired:
-        print("⚠ iperf3 не завершился за таймаут, результат может быть неполным")
+        raise TestError(f"Таймаут клиента iperf3 через {args.duration + 10} с, см. {tmp}/iperf_server_ci.log") from None
     finally:
         if server.poll() is None:
             server.terminate()
+        try:
+            server.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
 
 
 def run_ping(args, tmp):
@@ -239,11 +272,12 @@ def parse_args():
 
     s = sub.add_parser("speed", parents=[common])
     s.add_argument("--duration", type=int, default=int(env("TEST_DURATION", "10")))
-    s.add_argument("--bitrate", default=env("TEST_BITRATE", "25M"))
+    s.add_argument("--bitrate")
     s.add_argument("--min-speed", type=float)
     s.add_argument("--channel-cap", type=float)
     s.add_argument("--max-loss", type=float, default=float(env("MAX_PACKET_LOSS", "45.0")))
-    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp trace --log-tun trace"))
+    s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-level info --log-main info"))
+    s.add_argument("--tcp", action="store_true", help="Использовать TCP вместо UDP")
 
     g = sub.add_parser("ping", parents=[common])
     g.add_argument("--count", type=int, default=int(env("PING_COUNT", "1000")))
@@ -263,7 +297,10 @@ def main():
         os.execvp("sudo", ["sudo", sys.executable, *sys.argv])
 
     if args.cmd == "speed":
-        default_min, default_cap, target_speed = modulation_limits(args.modulation)
+        try:
+            default_min, default_cap, target_speed = modulation_limits(args.modulation, args.soip_args)
+        except (ValueError, OSError) as exc:
+            sys.exit(f"Ошибка конфигурации speed: {exc}")
 
         if args.min_speed is None:
             args.min_speed = float(env("MIN_SPEED_MBPS", str(default_min)))
@@ -271,7 +308,7 @@ def main():
         if args.channel_cap is None:
             args.channel_cap = float(env("MAX_PHYSICAL_MBPS", str(default_cap)))
 
-        args.bitrate = f"{float(env('TEST_BITRATE', str(target_speed)))}M"
+        args.bitrate = args.bitrate or f"{float(env('TEST_BITRATE', str(target_speed)))}M"
 
     soip = Path(env("BUILD_DIR", str(SCRIPT_DIR.parent / "build"))) / "soip"
     if not soip.is_file():

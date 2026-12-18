@@ -24,7 +24,7 @@ int run_sdr_rx(SharedData &data)
         auto ret_rx = sdr.readstream(data.sdr_dsp_rx.get_write_buffer());
 
         if (ret_rx == sdr.get_buffer_size())
-            data.sdr_dsp_rx.swap(true);
+            data.sdr_dsp_rx.swap();
         else if (ret_rx < 0)
         {
             logs::sdr.warn(
@@ -52,7 +52,6 @@ int run_sdr_tx(SharedData &data)
     int ret_tx = sdr.get_buffer_size();
 
     std::vector<int16_t> writebuffer(ret_tx * 2);
-    std::vector<int16_t> silence(ret_tx * 2, 0);
 
     while (!data.stop.load())
     {

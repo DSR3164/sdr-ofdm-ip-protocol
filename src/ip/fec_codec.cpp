@@ -1,10 +1,12 @@
-#include "logger.hpp"
 #include "ip/fec_codec.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
 #include <vector>
 
 std::vector<uint8_t> conv_encoder(const std::vector<uint8_t> &bytes)
@@ -55,97 +57,82 @@ std::vector<uint8_t> conv_encoder(const std::vector<uint8_t> &bytes)
     return encoded_bytes;
 }
 
-std::vector<uint8_t> viterbi_decoder_llr(const std::vector<float> &llr)
+#if defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
+__attribute__((optimize("no-associative-math")))
+#endif
+std::vector<uint8_t>
+viterbi_decoder_llr(const std::vector<float> &llr)
 {
-    if (llr.empty())
+    static_assert(g_1 == 7 && g_2 == 5 && n == 2 && num_states == 4);
+    const size_t steps = llr.size() / 2;
+    thread_local std::vector<uint8_t> history;
+    history.resize(steps);
+
+    constexpr float unreachable = std::numeric_limits<float>::infinity();
+#if defined(__AVX2__) && defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
+    const __m128 inf = _mm_set1_ps(unreachable);
+    __m128 metrics = _mm_setr_ps(0, unreachable, unreachable, unreachable);
+    for (size_t t = 0; t < steps; ++t)
+    {
+        const float x = llr[2 * t], y = llr[2 * t + 1];
+        const float sum = x + y;
+        const auto branch = _mm_setr_ps(-sum, sum, x, y);
+        const auto other = _mm_permute_ps(branch, _MM_SHUFFLE(2, 3, 0, 1));
+        const auto a = _mm_sub_ps(_mm_add_ps(_mm_unpacklo_ps(metrics, metrics), branch), _mm_setr_ps(0, 0, y, x));
+        const auto b = _mm_sub_ps(_mm_add_ps(_mm_unpackhi_ps(metrics, metrics), other), _mm_setr_ps(0, 0, x, y));
+        history[t] = _mm_movemask_ps(_mm_cmplt_ps(b, a));
+        metrics = _mm_min_ps(a, b);
+        const auto invalid = _mm_cmpge_ps(metrics, _mm_set1_ps(VINF_F));
+        if (_mm_movemask_ps(invalid))
+            metrics = _mm_blendv_ps(metrics, inf, invalid);
+    }
+    const float d0 = _mm_cvtss_f32(metrics);
+#else
+    float d0 = 0, d1 = unreachable, d2 = unreachable, d3 = unreachable;
+    for (size_t t = 0; t < steps; ++t)
+    {
+        const float x = llr[2 * t], y = llr[2 * t + 1];
+        const float sum = x + y;
+
+        const float a0 = d0 - sum, b0 = d2 + sum;
+        const float a1 = d0 + sum, b1 = d2 - sum;
+#if defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
+        const float a2 = (d1 + x) - y, b2 = (d3 + y) - x;
+        const float a3 = (d1 + y) - x, b3 = (d3 + x) - y;
+#else
+        const float diff = x - y;
+        const float a2 = d1 + diff, b2 = d3 - diff;
+        const float a3 = d1 - diff, b3 = d3 + diff;
+#endif
+        history[t] = (b0 < a0) | ((b1 < a1) << 1) | ((b2 < a2) << 2) | ((b3 < a3) << 3);
+        d0 = std::min(a0, b0);
+        d1 = std::min(a1, b1);
+        d2 = std::min(a2, b2);
+        d3 = std::min(a3, b3);
+
+        if (std::max(std::max(d0, d1), std::max(d2, d3)) >= VINF_F)
+        {
+            if (d0 >= VINF_F)
+                d0 = unreachable;
+            if (d1 >= VINF_F)
+                d1 = unreachable;
+            if (d2 >= VINF_F)
+                d2 = unreachable;
+            if (d3 >= VINF_F)
+                d3 = unreachable;
+        }
+    }
+#endif
+    if (d0 >= VINF_F)
         return {};
 
-    size_t T = llr.size() / 2;
-
-    static const auto transitions = []()
+    unsigned state = 0;
+    std::vector<uint8_t> decoded_bytes((steps + 7) / 8, 0);
+    for (size_t t = steps; t-- > 0;)
     {
-        std::array<std::array<TransitionTarget, 2>, num_states> temp_transitions{};
-        for (uint8_t state = 0; state < num_states; ++state)
-        {
-            for (uint8_t input_bit = 0; input_bit < 2; ++input_bit)
-            {
-                uint8_t win = (state << 1) | input_bit;
-                uint8_t b1 = (__builtin_popcount(win & g_1)) % 2;
-                uint8_t b2 = (__builtin_popcount(win & g_2)) % 2;
-                uint8_t next_state = win & ((1 << m) - 1);
-                temp_transitions[state][input_bit] = { next_state, b1, b2 };
-            }
-        }
-        return temp_transitions;
-    }();
-    std::array<float, num_states> cur_metrics;
-    cur_metrics[0] = 0.0f;
-    std::fill(cur_metrics.begin() + 1, cur_metrics.end(), VINF_F);
-    thread_local std::vector<uint8_t> history;
-    history.assign(T * num_states, 0xFF);
-
-    for (size_t t = 0; t < T; ++t)
-    {
-        if (t * 2 + 1 >= llr.size())
-        {
-            logs::tun.error("[VIT] OOB llr access: t={}, idx2={}, size={}", t, t * 2 + 1, llr.size());
-            return {};
-        }
-        std::array<float, num_states> next_metrics;
-        std::fill(next_metrics.begin(), next_metrics.end(), VINF_F);
-        for (uint8_t prev_state = 0; prev_state < num_states; ++prev_state)
-        {
-            if (cur_metrics[prev_state] == VINF_F)
-            {
-                continue;
-            }
-            for (uint8_t input_bit = 0; input_bit < 2; ++input_bit)
-            {
-                uint8_t next_state = transitions[prev_state][input_bit].next_state;
-                uint8_t u1 = transitions[prev_state][input_bit].b1;
-                uint8_t u2 = transitions[prev_state][input_bit].b2;
-                float ham_s = (u1 == 0 ? -llr[t * 2] : llr[t * 2]) + (u2 == 0 ? -llr[t * 2 + 1] : llr[t * 2 + 1]);
-                float candidate = cur_metrics[prev_state] + ham_s;
-
-                if (candidate < next_metrics[next_state])
-                {
-                    next_metrics[next_state] = candidate;
-                    size_t idx = t * num_states + next_state;
-
-                    history[idx] = prev_state;
-                }
-            }
-        }
-        cur_metrics = next_metrics;
-    }
-
-    uint8_t cur_state = 0;
-    std::vector<uint8_t> decoded_bytes((T + 7) / 8, 0);
-
-    for (int t = (int)T - 1; t >= 0; --t)
-    {
-        size_t idx = t * num_states + cur_state;
-        if (idx >= history.size())
-        {
-            logs::tun.error("[VIT] TRACEBACK OOB idx={} cur_state={} t={}", idx, cur_state, t);
-            return {};
-        }
-
-        int16_t prev_state = history[idx];
-        if (prev_state < 0 || prev_state >= num_states)
-        {
-            logs::tun.error("[VIT] INVALID STATE prev_state={} t={}", prev_state, t);
-            return {};
-        }
-
-        int bit_index = t;
-        int byte_pos = bit_index / 8;
-        int bit_pos = bit_index % 8;
-
-        uint8_t input_bit = cur_state & 1U;
-        decoded_bytes[byte_pos] |= (input_bit << (7 - bit_pos));
-
-        cur_state = prev_state;
+        decoded_bytes[t / 8] |= (state & 1U) << (7 - t % 8);
+        const unsigned high = (history[t] >> state) & 1U;
+        state = (state >> 1) | (high << 1);
     }
     return decoded_bytes;
 }
@@ -179,22 +166,18 @@ std::vector<float> deinterleaving_float(const std::vector<float> &input)
     constexpr size_t C = 8;
 
     const size_t n = input.size();
-    const size_t rows = (n + C - 1) / C;
-
+    const size_t rows = n / C;
+    const size_t tail = n % C;
     std::vector<float> out(n);
 
-    size_t pos = 0;
-
+    std::array<size_t, C> offsets;
     for (size_t col = 0; col < C; ++col)
-    {
-        for (size_t row = 0; row < rows; ++row)
-        {
-            const size_t idx = row * C + col;
-
-            if (idx < n)
-                out[idx] = input[pos++];
-        }
-    }
+        offsets[col] = col * rows + std::min(col, tail);
+    for (size_t row = 0; row < rows; ++row)
+        for (size_t col = 0; col < C; ++col)
+            out[row * C + col] = input[offsets[col] + row];
+    for (size_t col = 0; col < tail; ++col)
+        out[rows * C + col] = input[offsets[col] + rows];
 
     return out;
 }
@@ -228,6 +211,21 @@ std::vector<float> depuncture(const std::vector<float> &llr, const PunctConfig &
     size_t periods = (llr.size() + cfg.kept - 1) / cfg.kept;
     std::vector<float> out(periods * cfg.period, 0.0f);
 
+    if (cfg.period == 6 && cfg.kept == 4 && cfg.mask == make_punct_config(CodeRate::R_3_4).mask)
+    {
+        size_t i = 0, j = 0;
+        for (; i + 4 <= llr.size(); i += 4, j += 6)
+        {
+            out[j] = llr[i];
+            out[j + 1] = llr[i + 1];
+            out[j + 3] = llr[i + 2];
+            out[j + 4] = llr[i + 3];
+        }
+        for (size_t k = 0; i < llr.size(); ++k)
+            if (cfg.mask[k])
+                out[j + k] = llr[i++];
+        return out;
+    }
     size_t in_idx = 0;
     for (size_t i = 0; i < out.size() && in_idx < llr.size(); ++i)
         if (cfg.mask[i % cfg.period])

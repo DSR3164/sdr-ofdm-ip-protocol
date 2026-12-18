@@ -18,9 +18,9 @@ struct RB {
 
 class Grid {
   public:
-    explicit Grid(const DSP::OFDMConfig &config, size_t num_symbols = 14, size_t num_ctrl_symbols = 2);
+    explicit Grid(const DSP &config, size_t num_symbols = 14, size_t num_ctrl_symbols = 2);
 
-    Grid(size_t n_fft, size_t cp_len, size_t pilot_spacing, size_t num_symbols, size_t num_ctrl_symbols = 1);
+    Grid(size_t n_fft, size_t cp_len, size_t pilot_spacing, size_t num_symbols, size_t num_ctrl_symbols = 1, size_t buffer = 7680, float tx_scale = 0.5f, float tx_boost_db = 0);
 
     static constexpr size_t SC_PER_RB = 12;
 
@@ -69,7 +69,7 @@ class Grid {
     std::optional<DCI> apply_allocation(Allocation &alloc);
     void apply_dci(const DCI &dci);
     void apply_dci(std::span<const std::complex<float>> dci_symbols, size_t first_sym);
-    std::optional<DCI> decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const;
+    std::vector<DCI> decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const;
 
     DLChannel &type_at(size_t sym, size_t sc)
     {
@@ -143,7 +143,7 @@ class Grid {
 
     void render_symbol_to_ifft(size_t sym, FFTWPlan &ifft) const;
     void export_to_time_domain(FFTWPlan &ifft, std::vector<int16_t> &tx_buffer) const;
-    std::vector<std::complex<float>> ofdm_zadoff_chu_symbol();
+    const std::vector<std::complex<float>> &ofdm_zadoff_chu_symbol() const noexcept { return zadoff_chu; }
 
     std::vector<DLChannel> &get_map() { return map_; }
   private:
@@ -151,6 +151,8 @@ class Grid {
     size_t cp_len_;
     size_t pilot_spacing_;
     size_t num_rbs_;
+    size_t buffer_size;
+    float tx_scale_, tx_boost_;
 
     size_t num_symbols_;
     size_t num_ctrl_symbols_;
@@ -158,6 +160,8 @@ class Grid {
 
     std::vector<std::complex<float>> samples_;
     std::vector<DLChannel> map_;
+    std::vector<DLChannel> empty_map_;
+    std::vector<std::complex<float>> empty_samples_;
 
     std::vector<size_t> rb_data_offset_;
     std::vector<size_t> pilots_uniform_;
@@ -170,6 +174,7 @@ class Grid {
     std::vector<std::vector<size_t>> data_by_sym_;
     std::vector<std::complex<float>> zadoff_chu;
     bool is_current_frame_has_allocations{ false };
+    std::vector<std::complex<float>> build_zadoff_chu_();
     void build_tables_();
     void build_carrier_tables_();
 

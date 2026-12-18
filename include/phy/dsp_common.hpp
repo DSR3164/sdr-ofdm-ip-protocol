@@ -48,7 +48,7 @@ inline std::complex<float> generate_pilot(size_t sym, size_t fft_k) noexcept
 
 inline int16_t clip(float x)
 {
-    return static_cast<int16_t>(std::clamp(x, -16384.0f, 16384.0f));
+    return static_cast<int16_t>(std::clamp(x, -32768.0f, 32767.0f));
 }
 
 inline size_t ceil_div(size_t value, size_t divisor)
@@ -181,4 +181,4 @@ void descramble_llr(std::vector<float> &llr_values, uint16_t seed = 0xACE1);
 std::vector<uint8_t> encode(const std::vector<uint8_t> &data);
 
 std::vector<std::complex<float>> generate_zc(int L, int q);
-std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count);
+std::vector<std::complex<float>> scaled_ifft_output(const FFTWPlan &ifft, size_t active_count, float tx_scale = 0.5f, float boost = 1);

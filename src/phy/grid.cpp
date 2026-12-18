@@ -69,8 +69,8 @@ void Grid::apply_allocations(std::span<Allocation> allocations)
         }
 
         apply_dci(result.value());
+        is_current_frame_has_allocations = true;
     }
-    is_current_frame_has_allocations = true;
 };
 
 inline void write_symbol(const std::vector<std::complex<float>> &symbol, size_t cp, int16_t *dst)
@@ -93,7 +93,7 @@ inline void write_symbol(const std::vector<std::complex<float>> &symbol, size_t 
 void Grid::frame(std::vector<int16_t> &buffer)
 {
     const size_t sym_stride = symbol_length() * 2;
-    buffer.assign(num_symbols_ * sym_stride, 0);
+    buffer.assign(buffer_size * 2, 0);
 
     if (!is_current_frame_has_allocations)
         return;
@@ -106,7 +106,7 @@ void Grid::frame(std::vector<int16_t> &buffer)
             continue;
 
         render_symbol_to_ifft(sym, plan);
-        write_symbol(scaled_ifft_output(plan, active_count()), cp_len_, buffer.data() + sym * sym_stride);
+        write_symbol(scaled_ifft_output(plan, active_count(), tx_scale_, tx_boost_), cp_len_, buffer.data() + sym * sym_stride);
     }
     reset();
 }
@@ -127,7 +127,7 @@ std::optional<DCI> Grid::apply_allocation(Allocation &alloc)
         return std::nullopt;
     }
 
-    const uint16_t bits = alloc.data_bits.size();
+    const size_t bits = alloc.data_bits.size();
 
     size_t free_re = 0;
     for (size_t sym = alloc.sym_start; sym < alloc.sym_start + alloc.sym_count; ++sym)
@@ -211,30 +211,35 @@ void Grid::apply_dci(const DCI &dci)
     p.reset();
 }
 
-std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const
+std::vector<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_symbols, uint16_t rnti) const
 {
-    std::vector<uint8_t> bits;
-    std::vector<float> llr;
+    static std::vector<uint8_t> bits(DCIFields::total_bits);
+    static std::vector<float> llr(DCIFields::total_bits);
+    static std::vector<DCI> dcis;
+    constexpr float MIN_DCI_ENERGY = 0.05f;
 
+    dcis.reserve(dci_symbols.size() / DCIFields::num_symbols);
+    dcis.clear();
     for (size_t n = 0; n + DCIFields::num_symbols <= dci_symbols.size(); n += DCIFields::num_symbols)
     {
+        double energy = 0.0;
+
+        for (const auto &s : dci_symbols.subspan(n, DCIFields::num_symbols))
+            energy += std::norm(s);
+
+        energy /= DCIFields::num_symbols;
+
+        if (energy < MIN_DCI_ENERGY)
+            continue;
+
         demodulate(DCIFields::mod, dci_symbols.subspan(n, DCIFields::num_symbols), bits, llr);
         if (bits.size() < DCIFields::total_bits)
             continue;
 
-        double energy = 0.0;
-        for (const auto &s : dci_symbols.subspan(n, DCIFields::num_symbols))
-            energy += std::norm(s);
-        energy /= DCIFields::num_symbols;
-
-        constexpr float MIN_DCI_ENERGY = 0.05f;
-        if (energy < MIN_DCI_ENERGY)
-            continue;
-
         descramble(bits);
-        const std::vector<uint8_t> payload(bits.begin(), bits.begin() + DCIFields::dci_payload_bits);
+        const std::span<const uint8_t> payload(bits.data(), DCIFields::dci_payload_bits);
         auto crc = calculateCRC16(payload);
-        auto crc_broadcast = calculateCRC16(payload);
+        auto crc_broadcast = crc;
         xor_mask(crc, rnti);
         xor_mask(crc_broadcast, DCIFields::broadcast_rnti);
         const uint32_t expected = (static_cast<uint32_t>(crc[0]) << 8) | crc[1];
@@ -244,10 +249,16 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
         const uint16_t riv = u.read_bits(DCIFields::riv_b);
         const uint8_t sliv = u.read_bits(DCIFields::sliv_b);
         const uint32_t mod_val = u.read_bits(DCIFields::mod_b);
-        const uint16_t bits_count = u.read_bits(DCIFields::bits_b);
+        const uint32_t bits_count = u.read_bits(DCIFields::bits_b);
         const uint32_t rx_crc = u.read_bits(DCIFields::crc_bits);
 
-        if ((rx_crc != expected) && (rx_crc != broadcast))
+        uint16_t decoded_rnti;
+
+        if (rx_crc == expected)
+            decoded_rnti = rnti;
+        else if (rx_crc == broadcast)
+            decoded_rnti = DCIFields::broadcast_rnti;
+        else
             continue;
 
         logs::dsp.trace(
@@ -272,9 +283,9 @@ std::optional<DCI> Grid::decode_dci(std::span<const std::complex<float>> dci_sym
         if (bits_count == 0 || bits_count > max_bits)
             continue;
 
-        return DCI{ rnti, riv, sliv, m, bits_count };
+        dcis.push_back(DCI{ decoded_rnti, riv, sliv, m, bits_count });
     }
-    return std::nullopt;
+    return dcis;
 }
 
 void Grid::apply_dci(std::span<const std::complex<float>> dci_symbols, size_t first_sym)
@@ -424,57 +435,39 @@ AllocStatus Grid::can_allocate(const Allocation &alloc) const
 
 void Grid::reset()
 {
-    std::ranges::fill(samples_, std::complex<float>{ 0.0f, 0.0f });
-    std::ranges::fill(map_, DLChannel::EMPTY_DATA);
-    pilots_by_sym_.assign(num_symbols_, {});
-    data_by_sym_.assign(num_symbols_, {});
-    if (num_subcarriers_ == 0 || pilot_spacing_ == 0)
+    map_ = empty_map_;
+    samples_ = empty_samples_;
+}
+
+void Grid::build_tables_()
+{
+    pilots_by_sym_.resize(num_symbols_);
+    data_by_sym_.resize(num_symbols_);
+    if (num_subcarriers_ == 0 || pilot_spacing_ == 0 || num_symbols_ == 0)
         return;
 
     const size_t half = num_subcarriers_ / 2;
-    const auto pilot = get_pilot(M::BPSK);
-
-    auto pss = get_symbol_map(0);
-    std::ranges::fill(pss, DLChannel::SS);
-
-    for (size_t sym = 0; sym < num_symbols_; ++sym)
+    std::ranges::fill(get_symbol_map(0), DLChannel::SS);
+    for (size_t sym = 1; sym < num_symbols_; ++sym)
     {
         auto row = get_symbol_map(sym);
         auto samples = get_symbol_samples(sym);
-
-        if (sym == 0)
-        {
-            std::ranges::fill(row, DLChannel::SS);
-            continue;
-        }
         if (sym < num_ctrl_symbols_)
             std::ranges::fill(row, DLChannel::EMPTY_CTRL);
 
         for (size_t sc = 0; sc < num_subcarriers_; ++sc)
         {
-            if (row[sc] != DLChannel::EMPTY_CTRL && row[sc] != DLChannel::SS)
-                row[sc] = DLChannel::EMPTY_DATA;
+            const size_t k = sc_to_fft(sc);
             if (sc % pilot_spacing_ == 0 || sc == half - 1 || sc == half || sc == num_subcarriers_ - 1)
             {
                 row[sc] = DLChannel::PILOT;
-                samples[sc] = generate_pilot(sym, sc_to_fft(sc));
+                samples[sc] = generate_pilot(sym, k);
+                pilots_by_sym_[sym].push_back(k);
             }
+            else
+                data_by_sym_[sym].push_back(k);
         }
     }
-    build_tables_();
-}
-
-void Grid::build_tables_()
-{
-    for (size_t sym = 1; sym < num_symbols_; ++sym)
-        for (size_t sc = 0; sc < num_subcarriers_; ++sc)
-        {
-            const auto t = type_at(sym, sc);
-            if (t == DLChannel::PILOT)
-                pilots_by_sym_[sym].push_back(sc_to_fft(sc));
-            else if (t == DLChannel::EMPTY_DATA || t == DLChannel::EMPTY_CTRL)
-                data_by_sym_[sym].push_back(sc_to_fft(sc));
-        }
     rb_data_offset_.assign(num_rbs_ + 1, 0);
     if (num_symbols_ > num_ctrl_symbols_)
     {
@@ -487,32 +480,12 @@ void Grid::build_tables_()
     }
 }
 
-static size_t rbs_from_fft(size_t n_fft)
-{
-    switch (n_fft)
-    {
-    case 128:
-        return 6;
-    case 256:
-        return 15;
-    case 512:
-        return 25;
-    case 1024:
-        return 50;
-    case 2048:
-        return 100;
-    default:
-        logs::dsp.error("Unsupported FFT size: {}. Use 128/256/512/1024/2048.", n_fft);
-        return 0;
-    }
-}
-
-Grid::Grid(const DSP::OFDMConfig &config, size_t num_symbols, size_t num_ctrl_symbols)
-    : Grid(config.n_subcarriers, config.n_cp, config.pilot_spacing, num_symbols, num_ctrl_symbols)
+Grid::Grid(const DSP &config, size_t num_symbols, size_t num_ctrl_symbols)
+    : Grid(config.ofdm_cfg.n_subcarriers, config.ofdm_cfg.n_cp, config.ofdm_cfg.pilot_spacing, num_symbols, num_ctrl_symbols, (config.sample_rate / 1e3), config.tx_scale, config.tx_boost_db)
 {
 }
 
-Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t num_ctrl_symbols)
+Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t num_ctrl_symbols, size_t buffer, float tx_scale, float tx_boost_db)
     : n_fft_(n_fft),
       cp_len_(cp_len),
       pilot_spacing_(ps),
@@ -520,12 +493,17 @@ Grid::Grid(size_t n_fft, size_t cp_len, size_t ps, size_t num_symbols, size_t nu
       num_symbols_(num_symbols),
       num_ctrl_symbols_(num_ctrl_symbols),
       num_subcarriers_(num_rbs_ * SC_PER_RB),
+      buffer_size(buffer),
+      tx_scale_(tx_scale),
+      tx_boost_(std::pow(10.f, tx_boost_db / 20.f)),
       samples_(num_symbols * num_subcarriers_, { 0.0f, 0.0f }),
       map_(num_symbols * num_subcarriers_, DLChannel::EMPTY_DATA),
       plan(n_fft, FFTWPlan::Inverse)
 {
-    zadoff_chu = ofdm_zadoff_chu_symbol();
-    reset();
+    zadoff_chu = build_zadoff_chu_();
+    build_tables_();
+    empty_map_ = map_;
+    empty_samples_ = samples_;
 }
 
 void Grid::build_carrier_tables_()
@@ -563,7 +541,7 @@ void Grid::build_carrier_tables_()
         data_pure_.push_back(sc_to_fft(sc));
 }
 
-std::vector<std::complex<float>> Grid::ofdm_zadoff_chu_symbol()
+std::vector<std::complex<float>> Grid::build_zadoff_chu_()
 {
     const size_t length = zc_len();
     const size_t half = length / 2;
@@ -588,7 +566,7 @@ std::vector<std::complex<float>> Grid::ofdm_zadoff_chu_symbol()
     }
 
     fftwf_execute(plan.plan);
-    auto output = scaled_ifft_output(plan, length - 1);
+    auto output = scaled_ifft_output(plan, length - 1, tx_scale_, tx_boost_);
     for (auto &sample : output)
         sample = { static_cast<float>(clip(sample.real())), static_cast<float>(clip(sample.imag())) };
     return output;

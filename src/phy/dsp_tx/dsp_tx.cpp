@@ -2,12 +2,9 @@
 #include "logger.hpp"
 #include "phy/dsp_common.hpp"
 #include "phy/dsp_tx/dsp_tx.hpp"
-#include "phy/resource_grid.hpp"
-#include "phy/scheduler.hpp"
 #include "phy/types.hpp"
 
 #include <chrono>
-#include <cstddef>
 #include <spdlog/fmt/bundled/color.h>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -17,10 +14,9 @@ int run_dsp_tx(SharedData &data)
 {
     logs::dsp.info("[{}] Starting", fmt::format(fmt::fg(fmt::color::cyan), "TX"));
     std::vector<uint8_t> bits;
-    std::vector<int16_t> buffer;
+    std::vector<int16_t> buffer(data.dsp.sample_rate / 1e3, 0);
 
     auto &grid = data.grid;
-    auto mod = data.dsp.ofdm_cfg.mod;
     std::vector<Allocation> allocation_map;
 
     while (!has_flag(data.sdr.get_flags(), Flags::IS_ACTIVE))
@@ -28,15 +24,17 @@ int run_dsp_tx(SharedData &data)
 
     while (!data.stop.load())
     {
-        data.l2_l1.read(allocation_map);
-        grid.apply_allocations(allocation_map);
-        data.grid_map.write(grid.get_map());
+        if (data.l2_l1.read(allocation_map) == 0)
+            grid.apply_allocations(allocation_map);
 
+        if (data.is_gui_run.load(std::memory_order_relaxed) && !data.grid_map.is_ready())
+            data.grid_map.write(grid.get_map());
         grid.frame(buffer);
         data.l2_l1.notify();
 
         logs::dsp.trace("[{}] modulate {} samples", fmt::format(fmt::fg(fmt::color::cyan), "OFDM"), buffer.size());
-        data.sdr_dsp_tx.write(buffer, true);
+        data.sdr_dsp_tx.write(std::move(buffer), true);
+        allocation_map.clear();
     }
 
     return 0;

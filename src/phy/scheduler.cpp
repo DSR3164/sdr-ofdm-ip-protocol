@@ -275,11 +275,11 @@ int run_scheduler(SharedData &data)
 
     logs::scheduler.info("Scheduler module starter successfully. Params: RB {}, FFT_SIZE {}, DATA_SUBS {}", num_rb, num_fft, num_data);
 
+    const auto available_rb_re_per_symbol = data.grid.available_rb_re_per_symbol();
     while (!data.stop.load())
     {
-        auto available_rb_re_per_symbol = data.grid.available_rb_re_per_symbol();
         allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
-        data.l2_l1.write(allocation_map, true);
+        data.l2_l1.write(std::move(allocation_map), true);
     }
     return 0;
 }

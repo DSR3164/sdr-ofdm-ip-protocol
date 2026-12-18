@@ -22,8 +22,6 @@ int run_dsp_rx(SharedData &data)
     auto &dsp = data.dsp;
     dsp.sample_rate = data.sdr.get_sample_rate();
     auto buff_size = data.sdr.get_buffer_size();
-    DSP::OFDMConfig rx_config;
-    rx_config.mod = Modulation::QPSK;
 
     auto &grid = data.grid;
     FFTWPlan fft(dsp.ofdm_cfg.n_subcarriers, FFTWPlan::Forward);
@@ -31,7 +29,6 @@ int run_dsp_rx(SharedData &data)
     std::chrono::steady_clock::time_point start;
     std::chrono::steady_clock::time_point end;
     auto clock = std::chrono::steady_clock::now();
-    std::vector<uint8_t> bits(4000);
     const bool is_bs = data.ip_addr.ends_with(".1");
     uint16_t rnti = is_bs ? 0 : 0xFFFF;
 
@@ -49,23 +46,18 @@ int run_dsp_rx(SharedData &data)
     std::vector<std::complex<float>> raw_b(buff_size);
     std::vector<std::complex<float>> header_symbols_raw(N);
     std::vector<std::complex<float>> header_symbols_equalized(N);
-    std::vector<double> corr(buff_size * 2, 1);
-    std::vector<uint8_t> header_bits;
+    std::vector<std::complex<float>> current_symbol(N);
+    std::vector<std::vector<std::complex<float>>> symbols(grid.num_symbols());
 
     std::vector<std::complex<float>> for_processing;
     std::vector<std::complex<float>> equalized;
     equalized.reserve(buff_size * 2);
     for_processing.reserve(buff_size * 2);
 
-    std::vector<std::complex<float>> zadoff_chu = grid.ofdm_zadoff_chu_symbol();
-    std::vector<float> llr;
+    const auto &zadoff_chu = grid.ofdm_zadoff_chu_symbol();
     const int zc_len = static_cast<int>(zadoff_chu.size());
-    int pending_zc_idx = -1;
-    int cp_idx = -1;
-    int coarse = -1;
-    int zc_idx = -1;
 
-    std::vector<std::complex<float>> channel_est;
+    std::vector<std::complex<float>> channel_1sym;
     const float *zptr = reinterpret_cast<const float *>(zadoff_chu.data());
     for (size_t n = 0; n < zadoff_chu.size() * 2; ++n)
         zc_energy += zptr[n] * zptr[n];
@@ -97,42 +89,46 @@ int run_dsp_rx(SharedData &data)
         for_processing.clear();
         for_processing.insert(for_processing.end(), raw_a.begin(), raw_a.end());
         for_processing.insert(for_processing.end(), raw_b.begin(), raw_b.end());
-        data.dsp_sockets_raw.write(for_processing);
+        const bool gui = data.is_gui_run.load(std::memory_order_relaxed);
+        if (gui && !data.dsp_sockets_raw.is_ready())
+            data.dsp_sockets_raw.write(for_processing);
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         start = std::chrono::steady_clock::now();
         std::atomic_signal_fence(std::memory_order_seq_cst);
 
-        if (pending_zc_idx < 0)
+        int zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f, CP);
+        if (zc_idx < 0 || zc_idx >= boundary)
         {
-            cp_idx = ofdm_cp_corr(for_processing, N, CP, corr);
-            coarse = coarse_cfo(for_processing, cp_idx, N, CP, data.sdr.get_sample_rate());
-            zc_idx = zc_corr_fft.find_peak(for_processing, 0.3f);
-        }
-        else
-        {
-            zc_idx = pending_zc_idx;
-            pending_zc_idx = -1;
-        }
-
-        data.snap.cp_found = false;
-        data.snap.zc_found = (zc_idx > 0);
-        data.snap.cp_pos = cp_idx;
-        data.snap.zc_pos = zc_idx;
-
-        const size_t zc_end = zc_idx + zc_len;
-        const size_t needed_after_zc = 13 * (N + CP);
-        const size_t total_len = for_processing.size();
-
-        if (zc_end + needed_after_zc > total_len)
-            pending_zc_idx = zc_idx - buff_size;
-
-        if (zc_idx < 0 || zc_idx >= boundary || pending_zc_idx >= 0)
-        {
-            if (zc_end + needed_after_zc > total_len)
-                raw_a = std::move(raw_b);
-            raw_b.resize(buff_size);
+            skip();
             continue;
+        }
+
+        const int fine_cp = refine_cp_corr(for_processing, N, CP, zc_idx, CP * 1.5);
+        if (fine_cp >= 0)
+            zc_idx = fine_cp + CP;
+
+        const int first = zc_idx + zc_len + CP + dsp.offset;
+        const size_t length = (grid.num_symbols() - 1) * (N + CP) - CP;
+        if (zc_idx >= boundary || first < 0 || first + length > for_processing.size())
+        {
+            skip();
+            continue;
+        }
+
+        data.snap.cp_found = fine_cp >= 0;
+        data.snap.zc_found = true;
+        data.snap.cp_pos = fine_cp >= 0 ? fine_cp + CP : -1;
+        data.snap.zc_pos = zc_idx;
+        if (gui && !data.corr.is_ready())
+        {
+            data.corr.get_write_buffer().assign(buff_size * 2, 1.0);
+            data.corr.swap();
+        }
+        if (gui && !data.zc.is_ready())
+        {
+            zc_corr_fft.interpolate_metrics(data.zc.get_write_buffer(), buff_size * 2);
+            data.zc.swap();
         }
 
         dsp.max_index = zc_idx;
@@ -141,20 +137,9 @@ int run_dsp_rx(SharedData &data)
         data.snap.cfo = epsilon * data.sdr.get_sample_rate() / tau;
 
         if (std::abs(epsilon) > 1e-4)
-        {
-            float phase_step = -static_cast<float>(epsilon);
-            std::complex<float> rot(std::cos(phase_step), std::sin(phase_step));
-            std::complex<float> cur_rot(1.f, 0.f);
+            correct_cfo(std::span(for_processing).subspan(first, length), first, epsilon);
 
-            for (size_t n = 0; n < for_processing.size(); ++n)
-            {
-                for_processing[n] *= cur_rot;
-                cur_rot *= rot;
-            }
-        }
-
-        int next = zc_idx + zc_len + dsp.offset;
-        next += CP;
+        int next = first;
 
         for (size_t i = 0; i < static_cast<size_t>(N); ++i)
         {
@@ -165,7 +150,14 @@ int run_dsp_rx(SharedData &data)
         for (size_t i = 0; i < static_cast<size_t>(N); ++i)
             header_symbols_raw[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
 
-        ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_est);
+        ofdm_equalize(1, header_symbols_raw, header_symbols_equalized, grid, Modulation::QPSK, channel_1sym);
+        const bool publish_channel = gui && !data.channel.is_ready();
+        auto &channel = data.channel.get_write_buffer();
+        if (publish_channel)
+        {
+            channel.assign(N * grid.num_symbols(), {});
+            std::copy(channel_1sym.begin(), channel_1sym.end(), channel.begin());
+        }
 
         const uint16_t new_rnti = is_bs ? 0 : data.my_rnti.load();
         if (new_rnti != rnti)
@@ -177,66 +169,66 @@ int run_dsp_rx(SharedData &data)
         size_t data_sc = grid.data_subcarriers().size();
         auto ctrl_symbols = std::span(header_symbols_equalized).first(data_sc);
         auto dci_candidate = grid.decode_dci(ctrl_symbols, rnti);
-        if (!dci_candidate.has_value())
+        if (dci_candidate.empty())
         {
             logs::dsp.trace("No decoded DCI");
             skip();
             continue;
         }
 
-        auto &dci = dci_candidate.value();
-        auto mod = dci.mod;
-        auto [rb_start, rb_count] = decode_riv(grid.num_rbs(), dci.riv);
-        auto [sym_start, sym_count] = decode_sliv(dci.sliv);
-        auto packet_bits = dci.bits;
-
-        logs::dsp.trace("Decoded DCI      RNTI = {}, {}", dci.rnti, mod_to_string(dci.mod));
-        logs::dsp.trace("Get data on sym start = {},  sym count = {}", sym_start, sym_count);
-        logs::dsp.trace("             RB start = {},   RB count = {}", rb_start, rb_count);
-        logs::dsp.trace("                 bits = {}", packet_bits);
-
-        next += N;
-        rx_config.mod = mod;
-        equalized.clear();
-
-        for (size_t symbol = sym_start; symbol < sym_start + sym_count; ++symbol)
+        for (auto &symbol : symbols)
+            symbol.clear();
+        auto &packets = data.phy_ip.get_write_buffer();
+        packets.resize(dci_candidate.size());
+        size_t count = 0;
+        for (const auto &dci : dci_candidate)
         {
-            if (static_cast<int>(for_processing.size()) - next < N + CP)
-                break;
+            auto [rb_start, rb_count] = decode_riv(grid.num_rbs(), dci.riv);
+            auto [sym_start, sym_count] = decode_sliv(dci.sliv);
 
-            next += CP;
+            logs::dsp.trace("Decoded DCI      RNTI = {}, {}", dci.rnti, mod_to_string(dci.mod));
+            logs::dsp.trace("Get data on sym start = {},  sym count = {}", sym_start, sym_count);
+            logs::dsp.trace("             RB start = {},   RB count = {}", rb_start, rb_count);
+            logs::dsp.trace("                 bits = {}", dci.bits);
 
-            for (size_t i = 0; i < static_cast<size_t>(N); ++i)
+            equalized.clear();
+            for (size_t symbol = sym_start; symbol < sym_start + sym_count; ++symbol)
             {
-                fft.in[i][0] = std::real(for_processing[next + i]);
-                fft.in[i][1] = std::imag(for_processing[next + i]);
+                auto &values = symbols[symbol];
+                if (values.empty())
+                {
+                    const size_t offset = first + (symbol - 1) * (N + CP);
+                    for (size_t i = 0; i < static_cast<size_t>(N); ++i)
+                    {
+                        fft.in[i][0] = std::real(for_processing[offset + i]);
+                        fft.in[i][1] = std::imag(for_processing[offset + i]);
+                    }
+                    fftwf_execute(fft.plan);
+                    for (size_t i = 0; i < static_cast<size_t>(N); ++i)
+                        current_symbol[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
+
+                    ofdm_equalize(symbol, current_symbol, values, grid, dci.mod, channel_1sym);
+                    if (publish_channel)
+                        std::copy(channel_1sym.begin(), channel_1sym.end(), channel.begin() + symbol * N);
+                }
+                auto slice = grid.rb_slice(values, rb_start, rb_count);
+                equalized.insert(equalized.end(), slice.begin(), slice.end());
             }
-            fftwf_execute(fft.plan);
 
-            std::vector<std::complex<float>> current_symbol(N);
-            for (size_t i = 0; i < static_cast<size_t>(N); ++i)
-                current_symbol[i] = std::complex<float>(fft.out[i][0], fft.out[i][1]);
-
-            std::vector<std::complex<float>> current_equalized;
-            ofdm_equalize(symbol, current_symbol, current_equalized, grid, rx_config.mod, channel_est);
-            auto slice = grid.rb_slice(current_equalized, rb_start, rb_count);
-            equalized.insert(equalized.end(), slice.begin(), slice.end());
-
-            next += N;
+            if (dci.bits > equalized.size() * get_bits_per_symbol(dci.mod))
+                continue;
+            auto &llr = packets[count++];
+            demodulate_unweighted(dci.mod, equalized, llr);
+            if (gui && !data.dsp_sockets_symbols.is_ready())
+                data.dsp_sockets_symbols.write(std::move(equalized));
+            llr.resize(dci.bits);
+            descramble_llr(llr);
         }
-
-        data.dsp_sockets_symbols.write(equalized);
-        if (cp_idx >= 0)
-            data.corr.write(corr);
-        if (zc_idx >= 0)
-            data.zc.write(zc_corr_fft.metrics_);
-
-        demodulate(rx_config.mod, equalized, bits, llr);
-        descramble_llr(llr);
-
-        llr.resize(packet_bits);
-
-        data.phy_ip.write(llr, true);
+        if (publish_channel)
+            data.channel.swap();
+        packets.resize(count);
+        if (count)
+            data.phy_ip.swap();
 
         std::atomic_signal_fence(std::memory_order_seq_cst);
         end = std::chrono::steady_clock::now();
@@ -261,8 +253,7 @@ int run_dsp_rx(SharedData &data)
             );
         }
         data.snap.processing_time_us = duration.count() / 1e3;
-        raw_a = std::move(raw_b);
-        raw_b.resize(buff_size);
+        std::swap(raw_a, raw_b);
     }
     logs::dsp.info("Closing DSP thread");
     return 0;

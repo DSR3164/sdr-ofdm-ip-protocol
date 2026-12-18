@@ -4,10 +4,37 @@
 #include "phy/grid.hpp"
 #include "phy/types.hpp"
 
+#include <array>
 #include <cmath>
 #include <complex>
 #include <span>
 #include <vector>
+
+inline void correct_cfo(std::span<const std::complex<float>> samples, size_t first, double epsilon, std::span<std::complex<float>> output)
+{
+    constexpr size_t width = 8;
+    std::array<std::complex<float>, width> phase;
+    const auto step = std::polar(1.f, float(-epsilon * width));
+    for (size_t j = 0; j < width; ++j)
+        phase[j] = std::polar(1.f, float(-epsilon * (first + j)));
+
+    size_t i = 0;
+    for (; i + width <= samples.size(); i += width)
+    {
+        for (size_t j = 0; j < width; ++j)
+        {
+            output[i + j] = samples[i + j] * phase[j];
+            phase[j] *= step;
+        }
+    }
+    for (size_t j = 0; i < samples.size(); ++i, ++j)
+        output[i] = samples[i] * phase[j];
+}
+
+inline void correct_cfo(std::span<std::complex<float>> samples, size_t first, double epsilon)
+{
+    correct_cfo(samples, first, epsilon, samples);
+}
 
 inline double cfo_est(std::span<const std::complex<float>> signal, size_t zc_start, size_t following_symbols, const Grid &grid, double fallback)
 {
@@ -38,6 +65,7 @@ size_t correlation_fft_length(size_t signal_length, size_t reference_length);
 
 class ZCCorrFFT {
   private:
+    int refine_peak(std::span<const std::complex<float>> signal, long coarse) const;
     size_t reference_length_;
     size_t max_signal_length_;
     size_t decim_;
@@ -56,8 +84,10 @@ class ZCCorrFFT {
   public:
     std::vector<double> metrics_;
     ZCCorrFFT(size_t signal_length, const std::vector<std::complex<float>> &reference, size_t n_fft, size_t half);
+    std::vector<double> get_interpolated_metrics(size_t target_size) const;
+    void interpolate_metrics(std::vector<double> &out, size_t target_size) const;
 
-    int find_peak(std::span<const std::complex<float>> signal, float threshold);
+    int find_peak(std::span<const std::complex<float>> signal, float threshold, int min_start = 0);
 };
 
 inline int ofdm_cp_corr(const std::vector<std::complex<float>> &r, int N, int Lcp, std::vector<double> &plato)
@@ -194,6 +224,54 @@ inline float coarse_cfo(std::vector<std::complex<float>> &r, int max_index, int 
     }
 
     return cfo_hz;
+}
+
+inline int refine_cp_corr(const std::vector<std::complex<float>> &r, int N, int Lcp, int center, int radius)
+{
+    const int size = static_cast<int>(r.size());
+    const int start_d = std::max(0, center - radius);
+    const int end_d = std::min(size - N - Lcp - 1, center + radius);
+
+    if (start_d > end_d)
+        return -1;
+
+    std::complex<double> P = 0.0;
+    double R = 0.0;
+    double R_cp = 0.0;
+
+    for (int i = 0; i < Lcp; ++i)
+    {
+        P += r[start_d + i] * std::conj(r[start_d + i + N]);
+        R += std::norm(r[start_d + i + N]);
+        R_cp += std::norm(r[start_d + i]);
+    }
+
+    double max_metric = -1.0;
+    int best_d = -1;
+
+    for (int d = start_d; d <= end_d; ++d)
+    {
+        const double denom = 0.5 * (R_cp + R);
+        const double metric = std::norm(P) / (denom * denom + 1e-12);
+
+        if (metric > max_metric && metric > 0.85)
+        {
+            max_metric = metric;
+            best_d = d;
+        }
+
+        if (d == end_d)
+            break;
+
+        P -= r[d] * std::conj(r[d + N]);
+        P += r[d + Lcp] * std::conj(r[d + N + Lcp]);
+        R -= std::norm(r[d + N]);
+        R += std::norm(r[d + N + Lcp]);
+        R_cp -= std::norm(r[d]);
+        R_cp += std::norm(r[d + Lcp]);
+    }
+
+    return best_d;
 }
 
 inline int zc_sync_full(const std::vector<std::complex<float>> &for_ofdm, const std::vector<std::complex<float>> &zadoff_chu, const float zc_energy, std::vector<double> &plato, float threshold)

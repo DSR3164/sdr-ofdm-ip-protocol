@@ -34,6 +34,9 @@ struct DSP {
     int max_index = 0;
     int offset = -2;
     float sample_rate = 7.68e6f;
+    float lo_offset = 6e6f;
+    float tx_scale = 0.5f;
+    float tx_boost_db = 0;
 
     struct OFDMConfig {
         Modulation mod = Modulation::QAM16;
@@ -70,7 +73,7 @@ struct DCI {
     uint16_t riv = 0;
     uint8_t sliv = 0;
     Modulation mod = M::QAM64;
-    uint16_t bits = 0;
+    size_t bits = 0;
     // TODO: uint8_t mcs;
     // TODO: uint8_t harq_id;
     // TODO: uint8_t ndi;
@@ -160,12 +163,33 @@ inline const std::string status_to_string(AllocStatus status)
     }
 }
 
+inline size_t rbs_from_fft(size_t n_fft)
+{
+    switch (n_fft)
+    {
+    case 128:
+        return 6;
+    case 256:
+        return 15;
+    case 512:
+        return 25;
+    case 1024:
+        return 50;
+    case 1536:
+        return 75;
+    case 2048:
+        return 100;
+    default:
+        return 0;
+    }
+}
+
 struct DCIFields {
     static constexpr M mod = M::QPSK;
     static constexpr size_t riv_b = 16;
     static constexpr size_t sliv_b = 7;
     static constexpr size_t mod_b = 3;
-    static constexpr size_t bits_b = 15;
+    static constexpr size_t bits_b = 20;
     static constexpr size_t crc_bits = 16;
     static constexpr size_t dci_payload_bits = riv_b + sliv_b + mod_b + bits_b;
     static constexpr size_t total_bits = dci_payload_bits + crc_bits;

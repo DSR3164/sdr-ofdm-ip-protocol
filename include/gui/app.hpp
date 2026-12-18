@@ -4,11 +4,13 @@
 #include "buffers.hpp"
 
 #include <SDL2/SDL.h>
+#include <cstdint>
 #include <deque>
 #include <implot.h>
 #include <span>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 template <typename T>
 struct is_complex : std::false_type {
@@ -28,23 +30,38 @@ struct WaterfallData {
     int history_rows;
     std::vector<float> data;
 
-    fftwf_complex *fft_in;
-    fftwf_complex *fft_out;
-    fftwf_plan fft_plan;
+    fftwf_complex *fft_in = nullptr;
+    fftwf_complex *fft_out = nullptr;
+    fftwf_plan fft_plan = nullptr;
     std::vector<float> window;
+    std::vector<float> local_max_db;
+
+    unsigned int texture = 0;
+    int write_row = 0;
+    std::uint64_t generation = 0;
+    std::uint64_t uploaded_generation = 0;
+    std::vector<unsigned char> rgba_row;
+    std::vector<unsigned char> rgba_history;
+
+    float cached_min_db = 1.0f;
+    float cached_max_db = 0.0f;
+    int cached_colormap = -1;
 
     std::chrono::steady_clock::time_point last_update;
     int update_interval_ms;
 
-    WaterfallData(int fft_sz = 512, int rows = 300);
+    WaterfallData(int fft_sz = 2048, int rows = 300);
     ~WaterfallData();
+
+    WaterfallData(const WaterfallData &) = delete;
+    WaterfallData &operator=(const WaterfallData &) = delete;
 
     void process_samples(const std::vector<std::complex<float>> &samples);
 };
 
 class App {
   public:
-    App(const std::string &title, int width, int height);
+    App(const std::string &title, int width, int height, DSP &dsp_config);
     ~App();
 
     bool is_open() { return running; }
@@ -66,6 +83,18 @@ class App {
 
     bool choose_socket = false;
     int selected_socket_idx = -1;
+
+    template <typename T, typename R>
+    void begin_plot_1d(const std::string &label, std::vector<R> data)
+    {
+        PlotSpec<T> plot_1d;
+        if (ImPlot::BeginPlot(label.c_str(), ImVec2(ImGui::GetContentRegionAvail())))
+        {
+            ImPlot::SetupAxesLimits(0, data.size(), 0.0, 1.0, ImPlotCond_Once);
+            ImPlot::PlotLine(label.c_str(), data.data(), (int)data.size(), 1.0, 0.0, plot_1d.spec);
+            ImPlot::EndPlot();
+        }
+    }
 
     template <typename T, typename R>
     void begin_plot_1d(const std::string &label, std::span<const R> data)
@@ -151,6 +180,12 @@ class App {
     GridMapView view;
     SDL_Window *window;
     SDL_GLContext gl_context;
+    DSP dsp_config_;
+    std::vector<WaterfallData *> gpu_waterfalls;
+
+    void init_waterfall_texture(WaterfallData &waterfall);
+    void upload_waterfall_row(WaterfallData &waterfall, float min_db, float max_db, int colormap);
+    void rebuild_waterfall_texture(WaterfallData &waterfall, float min_db, float max_db, int colormap);
     bool control_menu_was_open = false;
     bool running = true;
     bool debug_run = true;
@@ -162,4 +197,4 @@ class App {
 
 socketData choose_socket(const std::string &sock);
 
-void run_gui(Buffers &buf, std::vector<std::string> &sockets, socketData &sock, std::atomic_bool &quit);
+void run_gui(Buffers &buf, DSP &dsp_config, std::vector<std::string> &sockets, socketData &sock, std::atomic_bool &quit);

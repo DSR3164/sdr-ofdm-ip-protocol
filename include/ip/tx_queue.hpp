@@ -74,13 +74,6 @@ class TxQueue {
 
         if (m_q.empty())
             return 0;
-        const auto now = std::chrono::steady_clock::now();
-
-        const bool batch_full = m_q.size() >= m_max_batch;
-        const bool timeout = m_timer_active && now >= m_flush_deadline;
-
-        if (!batch_full && !timeout)
-            return 0;
 
         const size_t n = std::min(m_q.size(), m_max_batch);
         out.reserve(n);

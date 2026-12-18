@@ -67,6 +67,7 @@ inline bool has_any_except(Flags flags, Flags excluded)
 }
 
 struct SDRConfig {
+    double master_clock_rate = 0;
     float sample_rate = 7.68e6f;
     int buffer_size = static_cast<int>(sample_rate / 1e3f);
     float tx_freq = 2200e6f; // FDD: set rx_freq to tx_freq + 3MHz on the other node
@@ -78,6 +79,7 @@ struct SDRConfig {
     float tx_bandwidth = 7.68e6f;
     float rx_bandwidth = 7.68e6f;
     float lo_offset = 4e6f;
+    size_t num_rbs;
     bool init_on_start = true;
     bool exit_on_error = true;
 };

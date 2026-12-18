@@ -104,7 +104,7 @@ ZCCorrFFT::ZCCorrFFT(size_t signal_length, const std::vector<std::complex<float>
         reference_spectrum_[i] = { forward_.out[i][0], -forward_.out[i][1] };
 }
 
-int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float threshold)
+int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float threshold, int min_start)
 {
     if (signal.size() <= reference_length_)
         return -1;
@@ -149,16 +149,18 @@ int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float thre
         metrics_[i] = (energy > 1e-6) ? static_cast<float>(corr_mag_sq * inv_ref / energy) : 0.0f;
     }
 
-    long coarse = -1;
     for (size_t i = 0; i + 1 < count; ++i)
         if (metrics_[i] >= threshold && (i == 0 || metrics_[i] >= metrics_[i - 1]) && metrics_[i] >= metrics_[i + 1])
         {
-            coarse = static_cast<long>(i * decim_);
-            break;
+            const int peak = refine_peak(signal, static_cast<long>(i * decim_));
+            if (peak >= min_start)
+                return peak;
         }
-    if (coarse < 0)
-        return -1;
+    return -1;
+}
 
+int ZCCorrFFT::refine_peak(std::span<const std::complex<float>> signal, long coarse) const
+{
     const long last = static_cast<long>(signal.size() - reference_length_);
     const long lo = std::max(0L, coarse - static_cast<long>(decim_));
     const long hi = std::min(last, coarse + static_cast<long>(decim_));
@@ -186,4 +188,30 @@ int ZCCorrFFT::find_peak(std::span<const std::complex<float>> signal, float thre
         }
     }
     return static_cast<int>(best);
+}
+
+void ZCCorrFFT::interpolate_metrics(std::vector<double> &out, size_t target_size) const
+{
+    out.assign(target_size, 0.0f);
+    if (metrics_.empty() || decim_ == 0)
+        return;
+
+    const size_t max_blocks = std::min(metrics_.size(), target_size / decim_);
+    for (size_t i = 0; i < max_blocks; ++i)
+    {
+        std::fill_n(out.begin() + i * decim_, decim_, metrics_[i]);
+    }
+
+    const size_t rem_start = max_blocks * decim_;
+    if (rem_start < target_size && max_blocks < metrics_.size())
+    {
+        std::fill(out.begin() + rem_start, out.end(), metrics_[max_blocks]);
+    }
+}
+
+std::vector<double> ZCCorrFFT::get_interpolated_metrics(size_t target_size) const
+{
+    std::vector<double> out;
+    interpolate_metrics(out, target_size);
+    return out;
 }

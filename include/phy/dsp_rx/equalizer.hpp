@@ -16,7 +16,6 @@ inline void ofdm_equalize(size_t sym, const std::vector<std::complex<float>> &in
         logs::dsp.error("Equalizer input has the wrong FFT size");
 
     channel.assign(grid.n_fft(), std::complex<float>{});
-    const std::complex<float> pilot = get_pilot(mod);
     const auto &pilot_sc = grid.pilots(sym);
     const auto &data_sc = grid.data_subcarriers(sym);
 

@@ -31,12 +31,23 @@ void signal_handler(int signum)
 
 int main(int argc, char *argv[])
 {
-    auto cfg = parse_cli(argc, argv);
+    std::optional<CliConfig> cfg;
+    try
+    {
+        cfg = parse_cli(argc, argv);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Invalid configuration: " << e.what() << '\n';
+        return 1;
+    }
     if (!cfg)
         return 0;
     auto config = cfg.value();
 
-    SharedData data(config.dsp);
+    SDRConfig radio{};
+    radio.master_clock_rate = config.master_clock_rate;
+    SharedData data(config.dsp, radio);
     set_cli_opts(data, config);
 
     data.mtu = calculate_mtu(data);

@@ -400,10 +400,24 @@ namespace
     void handle_rx_data(SharedData &data, TunDevice &tun, const std::string &tun_name, std::unordered_map<uint16_t, ReassemblyBuffer> &assembly_map, const FrameHeader &hdr, const uint8_t *payload_ptr, size_t payload_len, uint16_t src_rnti, uint16_t dest_rnti, bool is_bs)
     {
         uint16_t seq = ntohs(hdr.seq);
+        uint16_t length = ntohs(hdr.length);
+
         auto &res_buf = assembly_map[src_rnti];
+
+        if (length != payload_len)
+        {
+            logs::tun.warn(
+                "[RX] Fragment length mismatch: header={}, actual={}, seq={}",
+                length, payload_len, seq
+            );
+            res_buf.active = false;
+            res_buf.data.clear();
+            return;
+        }
 
         if (hdr.flags & FLAG_FIRST)
         {
+            logs::tun.trace("Got the first fragment, seq={}, length={}", seq, length);
             res_buf.data.clear();
             res_buf.last_seq = seq;
             res_buf.active = true;
@@ -422,9 +436,15 @@ namespace
         res_buf.last_update = std::chrono::steady_clock::now();
         res_buf.data.insert(res_buf.data.end(), payload_ptr, payload_ptr + payload_len);
 
+        logs::tun.trace(
+            "[RX] Fragment appended: seq={}, flags={}, fragment={}, assembled={}",
+            seq, hdr.flags, payload_len, res_buf.data.size()
+        );
+
         if (hdr.flags & FLAG_LAST)
         {
             auto &full_packet = res_buf.data;
+            logs::tun.trace("Got the last fragment, seq={}, length={}", seq, length);
             if (full_packet.size() > 2)
             {
                 auto crc_rx = std::vector<uint8_t>(full_packet.end() - 2, full_packet.end());
@@ -590,13 +610,22 @@ void run_tun_rx(SharedData &data)
     const std::string &tun_name = tun->get_name();
     const bool is_bs = data.ip_addr.ends_with(".1");
 
-    std::vector<float> llr;
+    std::vector<std::vector<float>> packets;
+    size_t packet = 0;
     std::vector<uint8_t> frame;
     std::unordered_map<uint16_t, ReassemblyBuffer> assembly_map;
 
     while (!data.stop.load())
     {
-        data.phy_ip.read(llr, true);
+        if (packet == packets.size())
+        {
+            if (data.phy_ip.read(packets, true) < 0)
+                break;
+            packet = 0;
+            if (packets.empty())
+                continue;
+        }
+        auto &llr = packets[packet++];
 
         if (llr.size() < sizeof(FrameHeader) * 8)
             continue;

@@ -20,19 +20,19 @@ on:
         description: "Модуляция"
         type: choice
         options:
+          - QAM256
           - QAM64
           - QAM16
           - QPSK
-          - BPSK
         default: QAM64
       bitrate:
         description: "Целевой UDP битрейт"
         required: false
-        default: "12M"
+        default: ""
       min_speed:
         description: "Минимальная скорость (Мбит/с)"
         required: false
-        default: "9.5"
+        default: ""
       ping_count:
         description: "Количество ping пакетов"
         required: false
@@ -60,6 +60,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build project (Release)
+        id: build-project
         run: |
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -74,12 +75,15 @@ jobs:
         env:
           MODULATION: ${{ github.event.inputs.modulation || 'QAM64' }}
           TEST_DURATION: ${{ github.event.inputs.duration || '5' }}
-          TEST_BITRATE: ${{ github.event.inputs.bitrate || '12M' }}
-          MIN_SPEED_MBPS: ${{ github.event.inputs.min_speed || '9.5' }}
+          TEST_BITRATE: ${{ github.event.inputs.bitrate }}
+          MIN_SPEED_MBPS: ${{ github.event.inputs.min_speed }}
           MAX_PACKET_LOSS: ${{ github.event.inputs.max_packet_loss || '2.0' }}
-          BUILD_DIR: ${{ github.workspace }}/build
+        working-directory: build
         run: |
-          python3 scripts/test.py speed
+          args=(--modulation "$MODULATION" --duration "$TEST_DURATION" --max-loss "$MAX_PACKET_LOSS")
+          if [[ -n "$TEST_BITRATE" ]]; then args+=(--bitrate "$TEST_BITRATE"); fi
+          if [[ -n "$MIN_SPEED_MBPS" ]]; then args+=(--min-speed "$MIN_SPEED_MBPS"); fi
+          python3 ../scripts/test.py speed "${args[@]}"
 
       # -------------------------------
       # PING / PACKET LOSS TEST
@@ -91,6 +95,6 @@ jobs:
           PING_COUNT: ${{ github.event.inputs.ping_count || '1000' }}
           PING_INTERVAL: ${{ github.event.inputs.ping_interval || '0.055' }}
           MAX_PACKET_LOSS: ${{ github.event.inputs.max_packet_loss || '2.0' }}
-          BUILD_DIR: ${{ github.workspace }}/build
+        working-directory: build
         run: |
-          python3 scripts/test.py ping
+          python3 ../scripts/test.py ping --modulation "$MODULATION" --count "$PING_COUNT" --interval "$PING_INTERVAL" --max-loss "$MAX_PACKET_LOSS"

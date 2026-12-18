@@ -25,7 +25,7 @@ template <typename T>
 class DoubleBuffer {
   public:
     DoubleBuffer(std::string name = "", size_t reserve_size = 1920 * 2)
-        : buffer_name(name)
+        : buffer_name(std::move(name))
     {
         buff[0].resize(reserve_size);
         buff[1].resize(reserve_size);
@@ -34,90 +34,102 @@ class DoubleBuffer {
 
     int read(std::vector<T> &buffer, bool blocking = false)
     {
-        if (blocking)
+        auto slot = state.load(std::memory_order_acquire);
+        for (;;)
         {
-            while (!ready.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
-                ready.wait(false, std::memory_order_acquire);
-            if (stopped.load())
+            if (slot == STATE_STOPPED)
                 return -1;
+            if (!(slot & STATE_READY))
+            {
+                if (!blocking)
+                    return -1;
+                state.wait(slot, std::memory_order_acquire);
+                slot = state.load(std::memory_order_acquire);
+                continue;
+            }
+            if (state.compare_exchange_strong(slot, read_index, std::memory_order_acq_rel))
+                break;
         }
-        else if (!ready.load(std::memory_order_acquire))
-            return -1;
-        int ri = read_index.load(std::memory_order_relaxed);
-        buffer = buff[ri];
-        ready.store(false, std::memory_order_release);
-        if (blocking)
-            ready.notify_one();
+        read_index = slot & index_mask;
+        state.notify_one();
+        buff[read_index].swap(buffer);
         return 0;
     }
-    int write(std::vector<T> &buffer, bool blocking = false)
+
+    int write(const std::vector<T> &buffer, bool blocking = false)
     {
-        if (blocking)
-        {
-            while (ready.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
-                ready.wait(true, std::memory_order_acquire);
-            if (stopped.load())
-                return -1;
-        }
-        bool was_unread = ready.load(std::memory_order_acquire);
-        int wi = write_index.load(std::memory_order_relaxed);
-        buff[wi] = buffer;
-        read_index.store(wi, std::memory_order_relaxed);
-        write_index.store(wi ^ 1, std::memory_order_relaxed);
-        ready.store(true, std::memory_order_release);
-        if (blocking)
-            ready.notify_one();
-        if (was_unread && !buffer_name.empty())
-            logs::main.debug("[{}] overwriting data detected", fmt::format(fmt::fg(fmt::color::red), "{}", buffer_name));
-        return 0;
+        get_write_buffer() = buffer;
+        return publish(blocking, false);
     }
+
+    int write(std::vector<T> &&buffer, bool blocking = false)
+    {
+        auto &dst = get_write_buffer();
+        dst.swap(buffer);
+        if (publish(blocking, false) == 0)
+            return 0;
+        dst.swap(buffer);
+        return -1;
+    }
+
     std::vector<T> &get_write_buffer()
     {
-        int index = write_index.load(std::memory_order_relaxed);
-        return buff[index];
+        return buff[write_index];
     }
+
     int swap(bool blocking = false)
     {
-        if (blocking)
-        {
-            while (ready.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
-                ready.wait(true, std::memory_order_acquire);
-            if (stopped.load())
-                return -1;
-        }
-        bool was_unread = ready.load(std::memory_order_acquire);
-        int wi = write_index.load(std::memory_order_relaxed);
-        read_index.store(wi, std::memory_order_relaxed);
-        write_index.store(wi ^ 1, std::memory_order_relaxed);
-        ready.store(true, std::memory_order_release);
-        if (blocking)
-            ready.notify_one();
-        if (was_unread && !buffer_name.empty())
-            logs::main.warn("[{}] overwriting data detected", buffer_name);
-        return 0;
-    }
-    bool is_ready() const
-    {
-        return ready.load(std::memory_order_relaxed);
-    }
-    void notify()
-    {
-        ready.notify_one();
-    }
-    void stop()
-    {
-        stopped.store(true, std::memory_order_seq_cst);
-        ready.store(false);
-        ready.notify_all();
-        ready.store(true);
-        ready.notify_all();
+        return publish(blocking, true);
     }
   private:
-    std::vector<T> buff[2];
-    std::atomic<int> write_index{ 0 };
-    std::atomic<int> read_index{ 1 };
-    std::atomic<bool> ready{ false };
-    std::atomic<bool> stopped{ false };
+    int publish(bool blocking, bool warn)
+    {
+        auto slot = state.load(std::memory_order_acquire);
+        for (;;)
+        {
+            if (slot == STATE_STOPPED)
+                return -1;
+            if (blocking && (slot & STATE_READY))
+            {
+                state.wait(slot, std::memory_order_acquire);
+                slot = state.load(std::memory_order_acquire);
+                continue;
+            }
+            if (state.compare_exchange_strong(slot, write_index | STATE_READY, std::memory_order_acq_rel))
+                break;
+        }
+        write_index = slot & index_mask;
+        state.notify_one();
+        if ((slot & STATE_READY) && !buffer_name.empty())
+        {
+            if (warn)
+                logs::main.warn("[{}] overwriting data detected", buffer_name);
+            else
+                logs::main.debug("[{}] overwriting data detected", buffer_name);
+        }
+        return 0;
+    }
+  public:
+    bool is_ready() const
+    {
+        return state.load(std::memory_order_acquire) & STATE_READY;
+    }
+
+    void notify()
+    {
+        state.notify_all();
+    }
+
+    void stop()
+    {
+        state.store(STATE_STOPPED, std::memory_order_seq_cst);
+        state.notify_all();
+    }
+  private:
+    static constexpr uint8_t index_mask = 3, STATE_READY = 4, STATE_STOPPED = 8;
+    std::vector<T> buff[3];
+    uint8_t write_index = 0, read_index = 2;
+    std::atomic<uint8_t> state{ 1 };
     std::string buffer_name;
 };
 
@@ -231,7 +243,7 @@ struct SharedData {
     SDR sdr;
 
     DoubleBuffer<uint8_t> ip_phy{ "data_ip_phy" };
-    DoubleBuffer<float> phy_ip{ "data_phy_ip" };
+    DoubleBuffer<std::vector<float>> phy_ip{ "data_phy_ip" };
     DoubleBuffer<int16_t> sdr_dsp_tx{ "data_sdr_dsp_tx" };
     DoubleBuffer<int16_t> sdr_dsp_rx{ "data_sdr_dsp_rx" };
 
@@ -240,6 +252,7 @@ struct SharedData {
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;
+    DoubleBuffer<std::complex<float>> channel;
     DoubleBuffer<DLChannel> grid_map;
     DoubleBuffer<double> corr;
     DoubleBuffer<double> zc;
@@ -272,19 +285,18 @@ struct SharedData {
 
     static SDRConfig sync_cfg(SDRConfig cfg, const DSP &dsp) noexcept
     {
-        if (cfg.sample_rate != dsp.sample_rate)
-        {
-            cfg.sample_rate = dsp.sample_rate;
-            cfg.buffer_size = static_cast<int>(cfg.sample_rate / 1e3f);
-            cfg.tx_bandwidth = cfg.sample_rate;
-            cfg.rx_bandwidth = cfg.sample_rate;
-        }
+        cfg.sample_rate = dsp.sample_rate;
+        cfg.buffer_size = static_cast<int>(cfg.sample_rate / 1e3f);
+        cfg.tx_bandwidth = cfg.sample_rate;
+        cfg.rx_bandwidth = cfg.sample_rate;
+        cfg.num_rbs = rbs_from_fft(dsp.ofdm_cfg.n_subcarriers);
+        cfg.lo_offset = dsp.lo_offset;
         return cfg;
     }
 
     SharedData(DSP dsp, SDRConfig cfg, int /*tag*/)
         : dsp(dsp),
-          grid(this->dsp.ofdm_cfg),
+          grid(this->dsp),
           sdr(cfg, stop),
           dsp_sockets_raw("", cfg.buffer_size * 2),
           dsp_sockets_symbols("", cfg.buffer_size * 2)
