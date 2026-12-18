@@ -4,25 +4,21 @@
 #include "gui/phy_dev.hpp"
 
 #include <GL/glew.h>
+#include <algorithm>
 #include <backends/imgui_impl_opengl3.h>
 #include <backends/imgui_impl_sdl2.h>
+#include <cmath>
+#include <cstddef>
 #include <fftw3.h>
 #include <filesystem>
 #include <imgui.h>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 extern float lat;
-
-#include <algorithm>
-#include <cmath>
-#include <cstddef>
-#include <imgui.h>
-#include <span>
-#include <stdexcept>
-#include <string>
 
 namespace
 {
