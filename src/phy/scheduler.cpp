@@ -13,7 +13,8 @@ Scheduler::Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation)
 {
     for (const auto &symbol : available_rb_re_per_symbol_)
         for (const auto &rb : symbol)
-            total_capacity_ += rb.re * get_bits_per_symbol(modulation_);
+            available_re_ += rb.re;
+    total_capacity_ = available_re_ * get_bits_per_symbol(modulation_);
 
     allocation_map_.reserve(n_rbs_);
     deferred_frames_.reserve(16);
@@ -76,7 +77,9 @@ bool Scheduler::get_pending_frames()
 {
     rntis_.clear();
 
-    if (queue_.pop_batch(pending_frames_) == 0)
+    const size_t count = queue_.pop_batch(pending_frames_);
+    last_stats_.dequeued += count;
+    if (count == 0)
         return false;
 
     for (const auto &frame : pending_frames_)
@@ -100,9 +103,14 @@ bool Scheduler::get_pending_frames()
 
 std::span<Allocation> Scheduler::schedule()
 {
+    last_stats_ = {};
+    last_stats_.pending_begin = pending_frames_.size();
     allocation_map_.clear();
     if (available_rb_re_per_symbol_.empty())
+    {
+        last_stats_.pending_end = last_stats_.pending_begin;
         return {};
+    }
 
     for (size_t rb = 0; rb < n_rbs_; ++rb)
         resource_grid_.release_rb(rb);
@@ -118,9 +126,11 @@ std::span<Allocation> Scheduler::schedule()
             M modulation = frame.is_control_msg ? M::QPSK : modulation_;
             if (frame.is_control_msg)
                 logs::scheduler.trace("Controla massege received, modulation {}", mod_to_string(modulation));
-            size_t needed_rb = estimate_payload(frame.payload.size(), last_rb, modulation);
+            const size_t payload_bits = frame.payload.size();
+            const auto [needed_rb, re_count] = estimate_payload(payload_bits, last_rb, modulation);
             if (needed_rb > n_rbs_)
             {
+                ++last_stats_.dropped;
                 logs::scheduler.debug("Can't fit current RNTI[{}] payload into frame. RNTI[{}] payload[{} bits] need {} RB, when {} is maximum, discard RNTI[{}] payload", frame.rnti, frame.rnti, frame.payload.size(), needed_rb, n_rbs_, frame.rnti);
                 continue;
             }
@@ -129,6 +139,7 @@ std::span<Allocation> Scheduler::schedule()
             {
                 logs::scheduler.trace("Deffered current RNTI[{}] frame. RNTI payload[{}] need {} RB, when {} is maximum", frame.rnti, frame.rnti, needed_rb, n_rbs_, frame.rnti);
                 deferred_frames_.emplace_back(std::move(frame));
+                ++last_stats_.defer_events;
                 continue;
             }
 
@@ -138,27 +149,37 @@ std::span<Allocation> Scheduler::schedule()
 
             allocation_map_.push_back({ frame.rnti, rb_start, needed_rb, 2, 12, modulation, DLChannel::DATA, std::move(frame.payload) });
             last_rb += needed_rb;
+            last_stats_.payload_bits += payload_bits;
+            last_stats_.allocated_re += re_count;
+            last_stats_.allocated_bits += re_count * get_bits_per_symbol(modulation);
+            if (frame.is_control_msg)
+                ++last_stats_.scheduled_control;
+            else
+                ++last_stats_.scheduled_data;
         }
         pending_frames_.clear();
     }
     pending_frames_.swap(deferred_frames_);
+    last_stats_.allocated_rb = last_rb;
+    last_stats_.pending_end = pending_frames_.size();
     logs::scheduler.trace("Scheduling completed: allocated {} RB, generated {} allocations", last_rb, allocation_map_.size());
     return allocation_map_;
 }
 
-size_t Scheduler::estimate_payload(size_t needed_bits, size_t last_rb, Modulation mod) const
+Scheduler::PayloadEstimate Scheduler::estimate_payload(size_t needed_bits, size_t last_rb, Modulation mod) const
 {
     size_t start_rb = last_rb;
     size_t needed_rb_num = 1;
-    size_t rb_capacity_bits = 0;
+    size_t re_count = 0;
+    const auto bits_per_re = get_bits_per_symbol(mod);
 
     while (needed_rb_num <= n_rbs_ - last_rb)
     {
         for (const auto &ofdm_symbol : available_rb_re_per_symbol_)
-            rb_capacity_bits += ofdm_symbol[start_rb].re * get_bits_per_symbol(mod);
+            re_count += ofdm_symbol[start_rb].re;
 
-        if (needed_bits <= rb_capacity_bits)
-            return needed_rb_num;
+        if (needed_bits <= re_count * bits_per_re)
+            return { needed_rb_num, re_count };
 
         needed_rb_num++;
         start_rb++;
@@ -167,10 +188,10 @@ size_t Scheduler::estimate_payload(size_t needed_bits, size_t last_rb, Modulatio
     if (needed_bits > total_capacity_)
     {
         logs::scheduler.trace("needed_bits[{}] > total_capacity[{}]", needed_bits, total_capacity_);
-        return n_rbs_ + 1;
+        return { n_rbs_ + 1, 0 };
     }
 
-    return 0;
+    return { 0, 0 };
 }
 
 size_t Scheduler::user_count() const
