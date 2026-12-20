@@ -365,6 +365,22 @@ radio data path.
 
 ---
 
+### Scheduler efficiency
+
+Sequential scheduling retries older deferred PDUs first and can skip a large PDU to fit a smaller one. Each plan examines at most `number of RB + 12` candidates (including retries and oversize drops) and carries at most 12 PDUs into the next frame. Extra traffic stays in `TxQueue`; if it fills, `push_ip_packet` rejects the entire incoming IP packet. TX QUEUE reports rejected PDUs and IP packets over the selected windows, plus depth and the normal admission limit at the last snapshot. Priority traffic can exceed that limit. These losses are not scheduler drops.
+
+On a configured two-node SDR test bench, from the repository root:
+
+```sh
+python3 scripts/test.py sched -m QAM64 --duration 30 --bitrate 20M --packet-size 1200
+```
+
+Like `speed`, this requires root, TUN, network namespaces and iperf3, and stops existing `soip` and `iperf3` processes. UDP runs from A to B (`-R`); packet size is UDP payload bytes. Only A gets `--sched-stats --log-sched info`. The runner uses `config/sdr.conf` unless overridden via `--soip-args`. It adds one second on each side of the requested interval (minimum 3 s). The report uses only complete scheduler windows inside the interval, based on the arrival of iperf3 interval reports and Linux monotonic time. Actual coverage is printed.
+
+`SCHED_STATS` records plans, not successful Grid/UHD transmissions. Latency runs from TxQueue enqueue timestamp to allocation, including deferrals. Schedule time includes queue access and instrumentation, not Grid or TX buffer waits. `main` logs approximately once per second; a slow reader extends the current window. The last partial window is discarded.
+
+Use `scripts/parse_sched_test.py --log-a PATH` with `--start-ns` and `--end-ns` from `sched_window.txt` to reproduce the report; omitting both includes warm-up and shutdown. Offline checks: `python3 -B -m unittest scripts/test_parse_sched_test.py`.
+
 ## GUI
 
 The GUI is optional. It receives telemetry from the core application over
