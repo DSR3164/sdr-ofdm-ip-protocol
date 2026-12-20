@@ -247,7 +247,6 @@ struct SharedData {
     DoubleBuffer<int16_t> sdr_dsp_tx{ "data_sdr_dsp_tx" };
     DoubleBuffer<int16_t> sdr_dsp_rx{ "data_sdr_dsp_rx" };
 
-    DoubleBuffer<Allocation> l2_l1{ "data_l2_l1" };
     TxQueue tx_queue{ 16, std::chrono::microseconds(500), 512 };
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
@@ -272,7 +271,6 @@ struct SharedData {
 
     void stop_all_buffers()
     {
-        l2_l1.stop();
         ip_phy.stop();
         phy_ip.stop();
         sdr_dsp_tx.stop();

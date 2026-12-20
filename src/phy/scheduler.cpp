@@ -1,35 +1,21 @@
-#include "common.hpp"
-#include "logger.hpp"
-#include "phy/dsp_common.hpp"
-#include "phy/grid.hpp"
 #include "phy/scheduler.hpp"
-#include "phy/types.hpp"
-#include "ip/scheduled_frame.hpp"
-#include "ip/tx_queue.hpp"
+#include "logger.hpp"
 
 #include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstddef>
-#include <cstdint>
-#include <stdexcept>
-#include <thread>
 #include <utility>
-#include <vector>
 
-Scheduler::Scheduler(size_t n_rbs, size_t data_subcarriers)
-    : n_rbs_(n_rbs),
-      data_subcarriers_(data_subcarriers),
-      num_pending_frames_(0),
-      total_capacity(0)
+Scheduler::Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation)
+    : queue_(queue),
+      modulation_(modulation),
+      n_rbs_(grid.num_rbs()),
+      resource_grid_(grid.num_symbols(), n_rbs_, grid.n_fft()),
+      available_rb_re_per_symbol_(grid.available_rb_re_per_symbol())
 {
-    if (n_rbs == 0)
-    {
-        throw std::invalid_argument(
-            "Scheduler must have at least one RB"
-        );
-    }
+    for (const auto &symbol : available_rb_re_per_symbol_)
+        for (const auto &rb : symbol)
+            total_capacity_ += rb.re * get_bits_per_symbol(modulation_);
 
+    allocation_map_.reserve(n_rbs_);
     deferred_frames_.reserve(16);
 }
 
@@ -86,12 +72,11 @@ void Scheduler::clear_users()
     next_user_ = 0;
 }
 
-bool Scheduler::get_pending_frames(SharedData &data)
+bool Scheduler::get_pending_frames()
 {
     rntis_.clear();
 
-    num_pending_frames_ = data.tx_queue.pop_batch(pending_frames_);
-    if (num_pending_frames_ == 0)
+    if (queue_.pop_batch(pending_frames_) == 0)
         return false;
 
     for (const auto &frame : pending_frames_)
@@ -113,42 +98,27 @@ bool Scheduler::get_pending_frames(SharedData &data)
     return true;
 }
 
-size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol)
+std::span<Allocation> Scheduler::schedule()
 {
-    if (available_rb_re_per_symbol.empty())
-    {
-        logs::scheduler.trace("No available RB");
-        return 0;
-    }
-
-    scheduler_allocation_.clear();
+    allocation_map_.clear();
+    if (available_rb_re_per_symbol_.empty())
+        return {};
 
     for (size_t rb = 0; rb < n_rbs_; ++rb)
-        grid.release_rb(rb);
-
-    calc_total_grid_capacity(available_rb_re_per_symbol, data.dsp.ofdm_cfg.mod);
+        resource_grid_.release_rb(rb);
 
     size_t last_rb = 0;
-    while (grid.get_remaining_rb_num() != 0)
+    while (resource_grid_.get_remaining_rb_num() != 0)
     {
-        bool is_pending_frames = !pending_frames_.empty();
-        if (!is_pending_frames)
-            is_pending_frames = get_pending_frames(data);
-
-        if (!is_pending_frames)
-        {
-            logs::scheduler.trace("MAC queue is empty, skipping scheduling");
-            pending_frames_ = std::move(deferred_frames_);
-            deferred_frames_.clear();
-            return last_rb;
-        }
+        if (pending_frames_.empty() && !get_pending_frames())
+            break;
 
         for (auto &frame : pending_frames_)
         {
-            M modulation = frame.is_control_msg ? M::QPSK : data.dsp.ofdm_cfg.mod;
+            M modulation = frame.is_control_msg ? M::QPSK : modulation_;
             if (frame.is_control_msg)
                 logs::scheduler.trace("Controla massege received, modulation {}", mod_to_string(modulation));
-            size_t needed_rb = estimate_payload(frame.payload, available_rb_re_per_symbol, last_rb, modulation);
+            size_t needed_rb = estimate_payload(frame.payload.size(), last_rb, modulation);
             if (needed_rb > n_rbs_)
             {
                 logs::scheduler.debug("Can't fit current RNTI[{}] payload into frame. RNTI[{}] payload[{} bits] need {} RB, when {} is maximum, discard RNTI[{}] payload", frame.rnti, frame.rnti, frame.payload.size(), needed_rb, n_rbs_, frame.rnti);
@@ -164,67 +134,30 @@ size_t Scheduler::sequential_scheduling(ResourceGrid &grid, SharedData &data, co
 
             size_t rb_start = last_rb;
             for (size_t rb = rb_start; rb < rb_start + needed_rb; ++rb)
-                grid.allocate_rb(rb, frame.rnti);
+                resource_grid_.allocate_rb(rb, frame.rnti);
 
-            scheduler_allocation_.emplace_back(
-                frame.rnti,
-                rb_start,
-                needed_rb,
-                std::move(frame.payload),
-                modulation
-            );
+            allocation_map_.push_back({
+                frame.rnti, rb_start, needed_rb, 2, 12,
+                modulation, DLChannel::DATA, std::move(frame.payload)
+            });
             last_rb += needed_rb;
         }
         pending_frames_.clear();
     }
-    pending_frames_ = std::move(deferred_frames_);
-    deferred_frames_.clear();
-    return last_rb;
-}
-
-std::vector<Allocation> Scheduler::scheduler_output(ResourceGrid &grid, SharedData &data, const std::vector<std::vector<RB>> &available_rb_re_per_symbol)
-{
-    allocation_map_.clear();
-    size_t rb_allocated = sequential_scheduling(grid, data, available_rb_re_per_symbol);
-
-    if (rb_allocated == 0)
-    {
-        logs::scheduler.trace("0 RB allocated, scheduler return empty vector");
-        return {};
-    }
-
-    for (const auto &scheduler_allocation : scheduler_allocation_)
-    {
-        Allocation allocation{
-            scheduler_allocation.rnti,
-            scheduler_allocation.rb_start,
-            scheduler_allocation.rb_num,
-            2,
-            12,
-            scheduler_allocation.modulation,
-            DLChannel::DATA,
-            scheduler_allocation.payload
-        };
-        allocation_map_.push_back(allocation);
-    }
-    logs::scheduler.trace(
-        "Scheduling completed: allocated {} RB, generated {} allocations",
-        rb_allocated,
-        allocation_map_.size()
-    );
+    pending_frames_.swap(deferred_frames_);
+    logs::scheduler.trace("Scheduling completed: allocated {} RB, generated {} allocations", last_rb, allocation_map_.size());
     return allocation_map_;
 }
 
-size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const std::vector<std::vector<RB>> &available_rb_re_per_symbol, const size_t last_rb, Modulation mod)
+size_t Scheduler::estimate_payload(size_t needed_bits, size_t last_rb, Modulation mod) const
 {
-    size_t needed_bits = payload.size();
     size_t start_rb = last_rb;
     size_t needed_rb_num = 1;
     size_t rb_capacity_bits = 0;
 
     while (needed_rb_num <= n_rbs_ - last_rb)
     {
-        for (const auto &ofdm_symbol : available_rb_re_per_symbol)
+        for (const auto &ofdm_symbol : available_rb_re_per_symbol_)
             rb_capacity_bits += ofdm_symbol[start_rb].re * get_bits_per_symbol(mod);
 
         if (needed_bits <= rb_capacity_bits)
@@ -234,52 +167,16 @@ size_t Scheduler::estimate_payload(const std::vector<uint8_t> &payload, const st
         start_rb++;
     }
 
-    if (needed_bits > total_capacity)
+    if (needed_bits > total_capacity_)
     {
-        logs::scheduler.trace("needed_bits[{}] > total_capacity[{}]", needed_bits, total_capacity);
+        logs::scheduler.trace("needed_bits[{}] > total_capacity[{}]", needed_bits, total_capacity_);
         return n_rbs_ + 1;
     }
 
     return 0;
 }
 
-void Scheduler::calc_total_grid_capacity(const std::vector<std::vector<RB>> &available_rb_re_per_symbol, Modulation mod)
-{
-    total_capacity = 0;
-    int cnt_re = 0;
-    int cnt_rb = 0;
-    for (const auto &symbol : available_rb_re_per_symbol)
-        for (const auto &rb : symbol)
-        {
-            cnt_rb++;
-            cnt_re += rb.re;
-            total_capacity += rb.re * get_bits_per_symbol(mod);
-        }
-    logs::scheduler.trace("total_capacity: {}, re: {}, rb: {}", total_capacity, cnt_re, cnt_rb);
-}
-
 size_t Scheduler::user_count() const
 {
     return rntis_.size();
-}
-
-int run_scheduler(SharedData &data)
-{
-    // Scheduler input data
-    std::vector<Allocation> allocation_map;
-    size_t num_rb = data.grid.num_rbs();
-    size_t num_fft = data.grid.n_fft();
-    size_t num_data = data.grid.data_subcarriers().size();
-    Scheduler scheduler(num_rb, num_data);
-    ResourceGrid resource_grid(num_ofdm_symbols, num_rb, num_fft);
-
-    logs::scheduler.info("Scheduler module starter successfully. Params: RB {}, FFT_SIZE {}, DATA_SUBS {}", num_rb, num_fft, num_data);
-
-    const auto available_rb_re_per_symbol = data.grid.available_rb_re_per_symbol();
-    while (!data.stop.load())
-    {
-        allocation_map = scheduler.scheduler_output(resource_grid, data, available_rb_re_per_symbol);
-        data.l2_l1.write(std::move(allocation_map), true);
-    }
-    return 0;
 }
