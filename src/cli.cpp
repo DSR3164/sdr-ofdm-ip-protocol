@@ -71,6 +71,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     ("log-main", "Log level for MAIN", cxxopts::value<std::string>())
     ("log-sched", "Log level for SCHD", cxxopts::value<std::string>())
     ("log-socket", "Log level for SOCKET", cxxopts::value<std::string>())
+    ("sched-stats", "Measure scheduler timing and log one-second SCHD windows at info level")
     ("info", "Print calculated PHY/IP channel parameters and exit")
     ("h,help", "Print usage");
     // clang-format on
@@ -168,6 +169,7 @@ std::optional<CliConfig> parse_cli(int argc, char *argv[])
     if (result.count("ip") && !result.count("n"))
         cfg.ip = result["ip"].as<std::string>();
 
+    cfg.sched_stats = result.count("sched-stats") != 0;
     if (result.count("info"))
         cfg.show_info = true;
 
@@ -233,6 +235,7 @@ void set_cli_opts(SharedData &data, CliConfig &cfg)
     logs::dsp.set_level(cfg.log.dsp);
     logs::main.set_level(cfg.log.main);
     logs::scheduler.set_level(cfg.log.sched);
+    data.sched_stats_enabled = cfg.sched_stats;
     logs::socket.set_level(cfg.log.socket);
 
     if (cfg.node == Node::A)

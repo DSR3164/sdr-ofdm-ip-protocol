@@ -13,7 +13,7 @@
 
 class Scheduler {
   public:
-    Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation);
+    Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation, bool measure_latency = false);
 
     // The returned view is valid until the next schedule() call.
     std::span<Allocation> schedule();
@@ -45,6 +45,7 @@ class Scheduler {
     size_t total_capacity_ = 0;
     size_t available_re_ = 0;
     SchedulerFrameStats last_stats_;
+    bool measure_latency_;
 
     std::vector<uint16_t> rntis_;
     std::vector<ScheduledFrame> pending_frames_;

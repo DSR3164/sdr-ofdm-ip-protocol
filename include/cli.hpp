@@ -44,6 +44,7 @@ struct CliConfig {
     std::optional<std::string> ip;
     LogConfig log;
     bool show_info = false;
+    bool sched_stats = false;
 };
 
 std::optional<CliConfig> parse_cli(int argc, char *argv[]);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "phy/grid.hpp"
+#include "phy/scheduler_stats.hpp"
 #include "phy/sdr.hpp"
 #include "phy/types.hpp"
 #include "ip/fec_codec.hpp"
@@ -248,6 +249,8 @@ struct SharedData {
     DoubleBuffer<int16_t> sdr_dsp_rx{ "data_sdr_dsp_rx" };
 
     TxQueue tx_queue{ 16, std::chrono::microseconds(500), 512 };
+    bool sched_stats_enabled = false;
+    SchedulerStatsMailbox sched_stats;
 
     DoubleBuffer<std::complex<float>> dsp_sockets_raw;
     DoubleBuffer<std::complex<float>> dsp_sockets_symbols;

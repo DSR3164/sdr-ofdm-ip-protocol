@@ -4,12 +4,13 @@
 #include <algorithm>
 #include <utility>
 
-Scheduler::Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation)
+Scheduler::Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation, bool measure_latency)
     : queue_(queue),
       modulation_(modulation),
       n_rbs_(grid.num_rbs()),
       resource_grid_(grid.num_symbols(), n_rbs_, grid.n_fft()),
-      available_rb_re_per_symbol_(grid.available_rb_re_per_symbol())
+      available_rb_re_per_symbol_(grid.available_rb_re_per_symbol()),
+      measure_latency_(measure_latency)
 {
     for (const auto &symbol : available_rb_re_per_symbol_)
         for (const auto &rb : symbol)
@@ -148,6 +149,14 @@ std::span<Allocation> Scheduler::schedule()
                 resource_grid_.allocate_rb(rb, frame.rnti);
 
             allocation_map_.push_back({ frame.rnti, rb_start, needed_rb, 2, 12, modulation, DLChannel::DATA, std::move(frame.payload) });
+            if (measure_latency_)
+            {
+                using namespace std::chrono;
+                const uint64_t ns = duration_cast<nanoseconds>(steady_clock::now() - frame.enqueued).count();
+                last_stats_.latency_sum_ns += ns;
+                last_stats_.latency_max_ns = std::max(last_stats_.latency_max_ns, ns);
+                ++last_stats_.latency_samples;
+            }
             last_rb += needed_rb;
             last_stats_.payload_bits += payload_bits;
             last_stats_.allocated_re += re_count;
