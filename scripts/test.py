@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Сценарии тестов SDR-линка (два узла в ns0/ns1).
 
-    ./scripts/soip_test.py speed [-m QAM256] [--duration 10] [--bitrate 20M]
-    ./scripts/soip_test.py ping  [-m QAM256] [--count 200] [--sizes 56 600 1400]
+    ./scripts/test.py sched -m QAM64 --duration 10 --bitrate 20M --packet-size 1200
+    ./scripts/test.py speed [-m QAM256] [--duration 10] [--bitrate 20M]
+    ./scripts/test.py ping  [-m QAM256] [--count 200] [--sizes 56 600 1400]
 
 Сам перезапускается через sudo. Парсеры результатов остаются отдельными
-(parse_speed_test.py, parse_ping_test.py): их можно запускать на сохранённых логах.
+(parse_speed_test.py, parse_ping_test.py, parse_sched_test.py): их можно запускать на сохранённых логах.
 """
 import argparse
 import os
+import re
+import select
 import shlex
 import signal
 import subprocess
@@ -175,6 +178,58 @@ def wait_link(nodes, args, timeout=30):
     raise TestError(f"таймаут синхронизации линка ({args.target} недоступен из {args.ns_b})")
 
 
+def run_sched_client(args, tmp):
+    # Первый отчёт завершает прогрев, последняя секунда остаётся за окном.
+    duration = args.duration + 2
+    cmd = ip_netns_exec(
+        args.ns_b, "iperf3", "-c", args.target, "-u", "-R", "-b", args.bitrate,
+        "-l", str(args.packet_size), "-t", str(duration), "-i", "1", "--forceflush",
+    )
+    report = re.compile(rb"^\s*\[\s*\d+\]\s+([\d.]+)\s*-\s*([\d.]+)\s+sec\s")
+    log = tmp / "iperf_client_ci.log"
+    deadline = time.monotonic() + duration + 10
+    stamps = []
+    pending = b""
+    summary = False
+    with log.open("wb") as out, subprocess.Popen(
+        cmd, stdin=DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env={**os.environ, "LC_ALL": "C"},
+    ) as client:
+        assert client.stdout is not None
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([client.stdout], [], [], remaining)[0]:
+                    raise subprocess.TimeoutExpired(cmd, duration + 10)
+                # Не блокируемся на неполной строке и не теряем данные в буфере readline.
+                chunk = os.read(client.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                now = time.monotonic_ns()
+                out.write(chunk)
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    if line.lstrip().startswith(b"- - -"):
+                        summary = True
+                    if summary or len(stamps) > args.duration or line.rstrip().endswith((b"sender", b"receiver")):
+                        continue
+                    match = report.match(line)
+                    if match and float(match[2]) > float(match[1]):
+                        stamps.append(now)
+            if client.wait(timeout=max(0, deadline - time.monotonic())):
+                raise TestError(f"Ошибка клиента iperf3, см. {log}")
+        except subprocess.TimeoutExpired:
+            raise TestError(f"Таймаут клиента iperf3, см. {log}") from None
+        finally:
+            if client.poll() is None:
+                client.kill()
+    if len(stamps) != args.duration + 1 or stamps[-1] <= stamps[0]:
+        raise TestError(f"Недостаточно интервальных отчётов iperf3, см. {log}")
+    start, end = stamps[0], stamps[-1]
+    (tmp / "sched_window.txt").write_text(f"--start-ns {start} --end-ns {end}\n")
+    return start, end
+
+
 def run_speed(args, tmp):
     print(f"=== 3. Запуск iperf3 сервера в {args.ns_a} ===")
     with open(tmp / "iperf_server_ci.log", "wb") as sl:
@@ -182,8 +237,23 @@ def run_speed(args, tmp):
             ip_netns_exec(args.ns_a, "iperf3", "-s", "-1"),
             stdin=DEVNULL, stdout=sl, stderr=subprocess.STDOUT, start_new_session=True,
         )
-    time.sleep(2)
+    try:
+        time.sleep(2)
+        if args.cmd == "sched":
+            print(f"=== 4. UDP A -> B, {args.duration} с, {args.bitrate}, {args.packet_size} байт ===")
+            return run_sched_client(args, tmp)
+        run_speed_client(args, tmp)
+    finally:
+        if server.poll() is None:
+            server.terminate()
+        try:
+            server.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
 
+
+def run_speed_client(args, tmp):
     print(f"=== 4. Запуск теста iperf3 ({args.ns_b} -> {args.ns_a}, {args.duration}c, {args.bitrate}) ===")
     if (args.tcp):
         cmd = ip_netns_exec(
@@ -202,14 +272,6 @@ def run_speed(args, tmp):
             subprocess.run(cmd, stdin=DEVNULL, stdout=jo, stderr=eo, timeout=args.duration + 10)
     except subprocess.TimeoutExpired:
         raise TestError(f"Таймаут клиента iperf3 через {args.duration + 10} с, см. {tmp}/iperf_server_ci.log") from None
-    finally:
-        if server.poll() is None:
-            server.terminate()
-        try:
-            server.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
 
 
 def run_ping(args, tmp):
@@ -236,8 +298,15 @@ def run_ping(args, tmp):
                 print("  ping: таймаут, лог неполный")
 
 
-def run_parser(args, tmp, b_log):
-    if args.cmd == "speed":
+def run_parser(args, tmp, b_log, window=None):
+    if args.cmd == "sched":
+        start, end = window
+        cmd = [
+            sys.executable, str(SCRIPT_DIR / "parse_sched_test.py"),
+            "--log-a", str(tmp / "soip_a_ci.log"), "--start-ns", str(start), "--end-ns", str(end),
+        ]
+        cmd.append("--restore-tty")
+    elif args.cmd == "speed":
         cmd = [
             sys.executable, str(SCRIPT_DIR / "parse_speed_test.py"),
             "--json", str(tmp / "iperf_client_ci.json"),
@@ -279,6 +348,12 @@ def parse_args():
     s.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-level info --log-main info"))
     s.add_argument("--tcp", action="store_true", help="Использовать TCP вместо UDP")
 
+    sched = sub.add_parser("sched", parents=[common])
+    sched.add_argument("--duration", type=int, default=10, help="Секунды измерения без прогрева и остановки")
+    sched.add_argument("--bitrate", default="20M")
+    sched.add_argument("--packet-size", type=int, default=1200, help="Размер UDP payload в байтах")
+    sched.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-level info --log-main info"))
+
     g = sub.add_parser("ping", parents=[common])
     g.add_argument("--count", type=int, default=int(env("PING_COUNT", "1000")))
     g.add_argument("--interval", type=float, default=float(env("PING_INTERVAL", "0.05")))
@@ -287,7 +362,13 @@ def parse_args():
     g.add_argument("--max-loss", type=float, default=float(env("MAX_PACKET_LOSS", "5.0")))
     g.add_argument("--soip-args", default=env("SOIP_ARGS", "--log-dsp debug --log-tun debug"))
 
-    return p.parse_args()
+    args = p.parse_args()
+    if args.cmd == "sched":
+        if args.duration < 3 or not 16 <= args.packet_size <= 65507:
+            sched.error("для полных окон нужны duration >= 3 и packet-size от 16 до 65507")
+        if any(arg.split("=")[0] in ("--sched-stats", "--log-sched") for arg in shlex.split(args.soip_args)):
+            sched.error("--sched-stats и --log-sched задаются автоматически только для A")
+    return args
 
 
 def main():
@@ -315,6 +396,11 @@ def main():
         print(f"❌ Ошибка: исполняемый файл {soip} не найден. Сначала соберите проект.")
         return 1
 
+    if args.cmd == "sched" and not any(
+        arg.startswith("-c") or arg.split("=")[0] == "--config" for arg in shlex.split(args.soip_args)
+    ):
+        args.soip_args += " --config " + shlex.quote(str(SCRIPT_DIR.parent / "config/sdr.conf"))
+
     tmp = Path(tempfile.mkdtemp(prefix=f"soip_{args.cmd}_test_", dir="/tmp"))
     tmp.chmod(0o777)
     nodes, rc = [], 1
@@ -325,6 +411,9 @@ def main():
         a = Node("A", args.ns_a, tmp / "soip_a_ci.log", soip, args.modulation, args.soip_args)
         b = Node("B", args.ns_b, tmp / "soip_b_ci.log", soip, args.modulation, args.soip_args)
 
+        if args.cmd == "sched":
+            a.cmd.extend(["--sched-stats", "--log-sched", "info"])
+
         print(f"=== 2. Запуск Node A ({args.ns_a}) и Node B ({args.ns_b}) с модуляцией {args.modulation} ===")
         a.start()
         nodes.append(a)
@@ -334,11 +423,11 @@ def main():
         print(f"Узлы запущены (PID A: {a.pid}, PID B: {b.pid}). Ожидание синхронизации линка...")
         wait_link(nodes, args)
 
-        (run_speed if args.cmd == "speed" else run_ping)(args, tmp)
+        window = (run_ping if args.cmd == "ping" else run_speed)(args, tmp)
 
         for n in nodes:  # остановка узлов для фиксации финальной статистики DSP
             n.stop()
-        rc = run_parser(args, tmp, b.log)
+        rc = run_parser(args, tmp, b.log, window)
     except TestError as e:
         print(f"❌ Ошибка: {e}")
     except KeyboardInterrupt:
