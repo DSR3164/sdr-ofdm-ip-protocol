@@ -95,5 +95,7 @@ struct IP {
     size_t id = 0;
 };
 
+std::vector<ScheduledFrame> encode_ip_packet(std::vector<uint8_t> payload, uint16_t src, uint16_t dest, uint16_t &seq, size_t mtu, const PunctConfig &punct);
+
 void run_tun_tx(SharedData &data);
 void run_tun_rx(SharedData &data);

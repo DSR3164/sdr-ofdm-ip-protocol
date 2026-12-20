@@ -23,11 +23,11 @@ size_t calculate_mtu(const SharedData &data)
     return mtu;
 }
 
-std::vector<uint8_t> encode_phy_frame(SharedData &data, std::vector<uint8_t> &frame)
+std::vector<uint8_t> encode_phy_frame(const PunctConfig &punct, std::vector<uint8_t> &frame)
 {
     auto encoded = conv_encoder(frame);
     auto bits = byte_to_bits(encoded, 8);
-    bits = puncture(bits, data.punct_cfg);
+    bits = puncture(bits, punct);
     bits = interleaving_(bits);
 
     return bits;

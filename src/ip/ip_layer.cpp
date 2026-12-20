@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <queue>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <sys/poll.h>
 #include <thread>
@@ -258,7 +259,7 @@ namespace
             JoinPayload payload{ g_state.m_ue_token, 0 };
             auto p_bytes = pack_control_payload(payload);
             auto frame = build_l2_frame(FrameType::JOIN, UNASSIGNED_RNTI, BS_RNTI, packet_seq++, 0, p_bytes.data(), p_bytes.size());
-            auto bits = encode_phy_frame(data, frame);
+            auto bits = encode_phy_frame(data.punct_cfg, frame);
 
             logs::tun.trace("[TX] Size: {}", bits.size());
             data.tx_queue.push({ UNASSIGNED_RNTI, true, std::move(bits) }, true);
@@ -273,7 +274,7 @@ namespace
         if (ctrl_frame.empty())
             return;
 
-        auto bits = encode_phy_frame(data, ctrl_frame);
+        auto bits = encode_phy_frame(data.punct_cfg, ctrl_frame);
         data.tx_queue.push({ BROADCAST_RNTI, true, std::move(bits) }, true);
     }
 
@@ -302,29 +303,8 @@ namespace
                 target_dest_rnti = g_state.resolve_dest_rnti(dest_ip);
             }
 
-            auto crc = calculateCRC16(payload);
-            payload.insert(payload.end(), crc.begin(), crc.end());
-
-            size_t total_len = payload.size();
-            size_t offset = 0;
             uint16_t my_rnti = is_bs ? BS_RNTI : g_state.m_ue_rnti.load();
-
-            std::vector<ScheduledFrame> pkt_frames;
-            while (offset < total_len)
-            {
-                size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
-                uint8_t hflag = 0;
-                if (offset == 0)
-                    hflag |= FLAG_FIRST;
-                if (offset + chunk_size >= total_len)
-                    hflag |= FLAG_LAST;
-
-                auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
-                auto bits = encode_phy_frame(data, frame);
-                pkt_frames.push_back({ target_dest_rnti, false, std::move(bits) });
-                offset += chunk_size;
-            }
-
+            auto pkt_frames = encode_ip_packet(std::move(payload), my_rnti, target_dest_rnti, packet_seq, mtu, data.punct_cfg);
             if (!data.tx_queue.push_ip_packet(std::move(pkt_frames)))
                 logs::tun.warn("[TX] IP packet rejected (total PDU rejected on overflow: {})", data.tx_queue.dropped());
         }
@@ -510,6 +490,36 @@ namespace
     }
 
 } // namespace
+
+std::vector<ScheduledFrame> encode_ip_packet(std::vector<uint8_t> payload, uint16_t my_rnti, uint16_t target_dest_rnti,
+                                             uint16_t &packet_seq, size_t mtu, const PunctConfig &punct)
+{
+    if (!mtu)
+        throw std::invalid_argument("zero MAC fragment size");
+    auto crc = calculateCRC16(payload);
+    payload.insert(payload.end(), crc.begin(), crc.end());
+
+    size_t total_len = payload.size();
+    size_t offset = 0;
+
+    std::vector<ScheduledFrame> pkt_frames;
+    while (offset < total_len)
+    {
+        size_t chunk_size = std::min<size_t>(mtu, total_len - offset);
+        uint8_t hflag = 0;
+        if (offset == 0)
+            hflag |= FLAG_FIRST;
+        if (offset + chunk_size >= total_len)
+            hflag |= FLAG_LAST;
+
+        auto frame = build_l2_frame(FrameType::DATA, my_rnti, target_dest_rnti, packet_seq++, hflag, payload.data() + offset, chunk_size);
+        auto bits = encode_phy_frame(punct, frame);
+        pkt_frames.push_back({ target_dest_rnti, false, std::move(bits) });
+        offset += chunk_size;
+    }
+
+    return pkt_frames;
+}
 
 std::vector<ClientInfo> get_clients_snapshot()
 {
