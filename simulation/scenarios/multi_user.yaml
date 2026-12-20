@@ -1,0 +1,23 @@
+name: multi_user
+duration_s: 300
+seed: 42
+users:
+  - rnti: 1
+    traffic: {type: cbr, bitrate_mbps: 15}
+    packet_size: {type: fixed, size: 2000}
+  - rnti: 2
+    start_offset_us: 100
+    traffic: {type: cbr, bitrate_mbps: 20}
+    packet_size: {type: fixed, size: 1400}
+  - rnti: 3
+    start_offset_us: 200
+    traffic: {type: cbr, bitrate_mbps: 10}
+    packet_size:
+      type: weighted
+      distribution:
+        - {size: 500, weight: 30}
+        - {size: 1000, weight: 70}
+  - rnti: 4
+    start_offset_us: 300
+    traffic: {type: cbr, bitrate_mbps: 15}
+    packet_size: {type: pattern, sizes: [1200, 1400, 1500]}

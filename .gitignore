@@ -13,6 +13,10 @@
 !config/sdr.conf
 !.github/workflows/*.yaml
 !scripts/**
+!simulation/*.py
+!simulation/tests/*.py
+!simulation/scenarios/*.yaml
+!simulation/requirements.txt
 !*.sh
 
 !*.ttf

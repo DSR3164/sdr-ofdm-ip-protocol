@@ -1,0 +1,11 @@
+name: mixed_random
+duration_s: 60
+seed: 42
+users:
+  - rnti: 1
+    traffic: {type: cbr, bitrate_mbps: 60}
+    packet_size:
+      type: weighted
+      distribution:
+        - {size: 2000, weight: 3}
+        - {size: 1400, weight: 1}

@@ -1,0 +1,9 @@
+name: mixed_pattern
+duration_s: 60
+seed: 42
+users:
+  - rnti: 1
+    traffic: {type: pps, packets_per_second: 4000}
+    packet_size:
+      type: pattern
+      sizes: [2000, 2000, 2000, 2000, 2000, 2000, 1400, 1400]

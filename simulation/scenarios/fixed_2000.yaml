@@ -1,0 +1,7 @@
+name: fixed_2000
+duration_s: 60
+seed: 42
+users:
+  - rnti: 1
+    traffic: {type: cbr, bitrate_mbps: 60}
+    packet_size: {type: fixed, size: 2000}
