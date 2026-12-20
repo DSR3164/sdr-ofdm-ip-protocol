@@ -1,5 +1,5 @@
-#include "phy/scheduler.hpp"
 #include "logger.hpp"
+#include "phy/scheduler.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -136,10 +136,7 @@ std::span<Allocation> Scheduler::schedule()
             for (size_t rb = rb_start; rb < rb_start + needed_rb; ++rb)
                 resource_grid_.allocate_rb(rb, frame.rnti);
 
-            allocation_map_.push_back({
-                frame.rnti, rb_start, needed_rb, 2, 12,
-                modulation, DLChannel::DATA, std::move(frame.payload)
-            });
+            allocation_map_.push_back({ frame.rnti, rb_start, needed_rb, 2, 12, modulation, DLChannel::DATA, std::move(frame.payload) });
             last_rb += needed_rb;
         }
         pending_frames_.clear();
