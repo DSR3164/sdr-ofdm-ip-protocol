@@ -18,7 +18,31 @@ class TxQueue {
     {
     }
 
+    struct Stats {
+        size_t rejected_pdu = 0, rejected_ip = 0;
+        size_t depth = 0, limit = 0;
+    };
+
+    bool try_stats(Stats &out) const
+    {
+        std::unique_lock lock(m_mtx, std::try_to_lock);
+        if (!lock)
+            return false;
+        out = { dropped(), m_rejected_ip, m_q.size(), m_max_pending };
+        return true;
+    }
+
+    bool push_ip_packet(std::vector<ScheduledFrame> frames)
+    {
+        return enqueue(std::move(frames), false, true);
+    }
+
     bool push_many(std::vector<ScheduledFrame> frames, bool priority = false)
+    {
+        return enqueue(std::move(frames), priority, false);
+    }
+  private:
+    bool enqueue(std::vector<ScheduledFrame> frames, bool priority, bool ip_packet)
     {
         if (frames.empty())
             return true;
@@ -32,6 +56,8 @@ class TxQueue {
             if (!priority && m_q.size() + frames.size() > m_max_pending)
             {
                 m_dropped.fetch_add(frames.size(), std::memory_order_relaxed);
+                if (ip_packet)
+                    ++m_rejected_ip;
                 return false;
             }
             if (m_q.empty())
@@ -59,7 +85,7 @@ class TxQueue {
 
         return true;
     }
-
+  public:
     bool push(ScheduledFrame frame, bool priority = false)
     {
         std::vector<ScheduledFrame> v;
@@ -111,6 +137,7 @@ class TxQueue {
     const std::chrono::microseconds m_timeout;
     const size_t m_max_pending;
     std::atomic<size_t> m_dropped{ 0 };
+    size_t m_rejected_ip = 0;
 
     std::chrono::steady_clock::time_point m_flush_deadline{};
     bool m_timer_active = false;

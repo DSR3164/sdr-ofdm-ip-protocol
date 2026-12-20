@@ -325,8 +325,8 @@ namespace
                 offset += chunk_size;
             }
 
-            if (!data.tx_queue.push_many(std::move(pkt_frames)))
-                logs::tun.warn("[TX] Queue full, IP packet dropped (total dropped: {})", data.tx_queue.dropped());
+            if (!data.tx_queue.push_ip_packet(std::move(pkt_frames)))
+                logs::tun.warn("[TX] IP packet rejected (total PDU rejected on overflow: {})", data.tx_queue.dropped());
         }
     }
 
