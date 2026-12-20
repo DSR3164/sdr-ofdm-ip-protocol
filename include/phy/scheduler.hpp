@@ -1,9 +1,9 @@
 #pragma once
 
-#include "ip/tx_queue.hpp"
 #include "phy/grid.hpp"
 #include "phy/resource_grid.hpp"
 #include "ip/scheduled_frame.hpp"
+#include "ip/tx_queue.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +23,6 @@ class Scheduler {
     void clear_users();
 
     size_t user_count() const;
-
   private:
     bool get_pending_frames();
     size_t estimate_payload(size_t needed_bits, size_t last_rb, Modulation mod) const;
