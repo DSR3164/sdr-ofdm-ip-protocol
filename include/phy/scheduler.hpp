@@ -29,7 +29,8 @@ class Scheduler {
 
     size_t user_count() const;
   private:
-    bool get_pending_frames();
+    static constexpr size_t max_deferred = 12;
+    bool get_pending_frames(size_t limit);
     struct PayloadEstimate {
         size_t rb_count;
         size_t re_count;

@@ -18,7 +18,8 @@ Scheduler::Scheduler(const Grid &grid, TxQueue &queue, Modulation modulation, bo
     total_capacity_ = available_re_ * get_bits_per_symbol(modulation_);
 
     allocation_map_.reserve(n_rbs_);
-    deferred_frames_.reserve(16);
+    pending_frames_.reserve(max_deferred);
+    deferred_frames_.reserve(max_deferred);
 }
 
 bool Scheduler::add_user(uint16_t rnti)
@@ -74,11 +75,11 @@ void Scheduler::clear_users()
     next_user_ = 0;
 }
 
-bool Scheduler::get_pending_frames()
+bool Scheduler::get_pending_frames(size_t limit)
 {
     rntis_.clear();
 
-    const size_t count = queue_.pop_batch(pending_frames_);
+    const size_t count = queue_.pop_batch(pending_frames_, limit);
     last_stats_.dequeued += count;
     if (count == 0)
         return false;
@@ -117,10 +118,16 @@ std::span<Allocation> Scheduler::schedule()
         resource_grid_.release_rb(rb);
 
     size_t last_rb = 0;
-    while (resource_grid_.get_remaining_rb_num() != 0)
+    // Allow one successful allocation per RB plus a bounded search for a fit.
+    size_t candidates_left = n_rbs_ + max_deferred;
+    while (last_rb < n_rbs_ && candidates_left && deferred_frames_.size() < max_deferred)
     {
-        if (pending_frames_.empty() && !get_pending_frames())
+        // Retry older PDUs first. Reserve space for every fetched PDU in case
+        // the entire batch fails to fit, even if the first one fills the grid.
+        const size_t limit = std::min(candidates_left, max_deferred - deferred_frames_.size());
+        if (pending_frames_.empty() && !get_pending_frames(limit))
             break;
+        candidates_left -= pending_frames_.size();
 
         for (auto &frame : pending_frames_)
         {

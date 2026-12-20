@@ -93,7 +93,7 @@ class TxQueue {
         return push_many(std::move(v), priority);
     }
 
-    size_t pop_batch(std::vector<ScheduledFrame> &out)
+    size_t pop_batch(std::vector<ScheduledFrame> &out, size_t limit)
     {
         out.clear();
         std::scoped_lock lock(m_mtx);
@@ -101,7 +101,7 @@ class TxQueue {
         if (m_q.empty())
             return 0;
 
-        const size_t n = std::min(m_q.size(), m_max_batch);
+        const size_t n = std::min({ m_q.size(), m_max_batch, limit });
         out.reserve(n);
         for (size_t i = 0; i < n; ++i)
         {
