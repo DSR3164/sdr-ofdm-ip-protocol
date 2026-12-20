@@ -265,6 +265,13 @@ target_link_libraries(soip_gui
   OpenGL::GL
 )
 
+add_executable(scheduler_sim EXCLUDE_FROM_ALL simulation/scheduler_sim.cpp)
+target_link_libraries(scheduler_sim PRIVATE soip_core)
+if(DEBUG_FLAGS)
+  target_compile_options(scheduler_sim PRIVATE ${DEBUG_FLAGS})
+  target_link_options(scheduler_sim PRIVATE ${DEBUG_FLAGS})
+endif()
+
 # ---------- GUI executable ----------
 add_executable(soip
   src/main.cpp
