@@ -90,7 +90,8 @@ viterbi_decoder_llr(const std::vector<float> &llr)
         const auto other = _mm256_permute_ps(branch, _MM_SHUFFLE(2, 3, 0, 1));
         const auto correction = _mm256_setr_ps(0, 0, y, x, 0, 0, y, x);
         const auto swapped = _mm256_permute_ps(correction, _MM_SHUFFLE(2, 3, 0, 1));
-        auto advance = [&](__m256 &metrics) {
+        auto advance = [&](__m256 &metrics)
+        {
             const auto a = _mm256_sub_ps(_mm256_add_ps(_mm256_unpacklo_ps(metrics, metrics), branch), correction);
             const auto b = _mm256_sub_ps(_mm256_add_ps(_mm256_unpackhi_ps(metrics, metrics), other), swapped);
             metrics = _mm256_min_ps(a, b);
