@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "logger.hpp"
 #include "ip/crc.hpp"
 #include "ip/fec_codec.hpp"
 #include "ip/ip_layer.hpp"

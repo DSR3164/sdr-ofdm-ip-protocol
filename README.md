@@ -94,7 +94,10 @@ hardware streaming and signal processing in independent stages.
    into fragments.
 2. The frame is convolutionally encoded, punctured according to the selected
    code rate, and interleaved. The resulting bits are queued with an RNTI and
-   a control/data flag.
+   a control/data flag. The tail-biting encoder uses generators (7, 5)
+   and starts with the last two bits of the frame. It emits 16 bits per
+   input byte before puncturing, with no termination bits. Both peers
+   must use this format.
 3. The scheduler takes a batch from the TX queue. It estimates the required
    number of RBs from the available data REs in each OFDM symbol and the
    selected modulation, then assigns contiguous RB ranges to queued frames.
@@ -116,7 +119,8 @@ hardware streaming and signal processing in independent stages.
    (RNTI, RB range, symbol range, modulation, and payload bit count), then
    extracts and demodulates the corresponding data.
 4. The decoded soft bits are descrambled, deinterleaved, depunctured, and
-   passed to the Viterbi decoder.
+   passed to the Viterbi decoder. It checks all four possible starting
+   states and selects the best path ending in its starting state.
 5. The TUN RX worker validates the MAC frame and CRC, handles registration
    messages, reassembles fragmented IP packets, and writes complete packets
    to the TUN interface.
@@ -153,7 +157,7 @@ The checked-in `config/sdr.conf` selects the following operating profile:
 | Control region | Reserved symbols at the beginning of the frame |
 | Data region | Remaining OFDM symbols, excluding pilots |
 | Modulation | QAM64 (configurable) |
-| FEC | Convolutional coding with puncturing (rate 1/2 or 3/4) |
+| FEC | Tail-biting convolutional coding with puncturing (rate 1/2 or 3/4) |
 | Duplex mode | FDD |
 | FDD frequency separation | 100 MHz in the default A/B profile |
 | Hardware API | UHD |
