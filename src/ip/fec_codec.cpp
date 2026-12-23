@@ -11,10 +11,15 @@
 
 std::vector<uint8_t> conv_encoder(const std::vector<uint8_t> &bytes)
 {
-    size_t out_bits = (bytes.size() * 8 + m) * n;
+    if (bytes.empty())
+        return {};
+
+    const size_t out_bits = bytes.size() * 8 * n;
     std::vector<uint8_t> encoded_bytes((out_bits + 7) / 8, 0);
 
-    uint8_t state = 0;
+    // MSB first, so the final m bits are the low bits of the last byte.
+    static_assert(m <= 8);
+    uint8_t state = bytes.back() & (num_states - 1);
     size_t byte_in_pos = 0;
     size_t byte_out_pos = 0;
     int bit_in_pos = 0;
@@ -51,9 +56,6 @@ std::vector<uint8_t> conv_encoder(const std::vector<uint8_t> &bytes)
         encode_bit(u);
     }
 
-    for (int f = 0; f < m; ++f)
-        encode_bit(0);
-
     return encoded_bytes;
 }
 
@@ -65,73 +67,116 @@ viterbi_decoder_llr(const std::vector<float> &llr)
 {
     static_assert(g_1 == 7 && g_2 == 5 && n == 2 && num_states == 4);
     const size_t steps = llr.size() / 2;
-    thread_local std::vector<uint8_t> history;
-    history.resize(steps);
+    if (steps == 0 || llr.size() % (8 * n) != 0)
+        return {};
 
     constexpr float unreachable = std::numeric_limits<float>::infinity();
+    float best_metric = VINF_F;
+    unsigned state = 0;
+
 #if defined(__AVX2__) && defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
-    const __m128 inf = _mm_set1_ps(unreachable);
-    __m128 metrics = _mm_setr_ps(0, unreachable, unreachable, unreachable);
+    // Each 128-bit lane tracks the four states for one starting hypothesis.
+    // Store four traceback decisions per hypothesis in a single 16-bit word.
+    thread_local std::vector<uint16_t> history;
+    history.resize(steps);
+    const auto inf = _mm256_set1_ps(unreachable);
+    auto paths01 = _mm256_blend_ps(inf, _mm256_setzero_ps(), 0x21);
+    auto paths23 = _mm256_blend_ps(inf, _mm256_setzero_ps(), 0x84);
     for (size_t t = 0; t < steps; ++t)
     {
         const float x = llr[2 * t], y = llr[2 * t + 1];
         const float sum = x + y;
-        const auto branch = _mm_setr_ps(-sum, sum, x, y);
-        const auto other = _mm_permute_ps(branch, _MM_SHUFFLE(2, 3, 0, 1));
-        const auto a = _mm_sub_ps(_mm_add_ps(_mm_unpacklo_ps(metrics, metrics), branch), _mm_setr_ps(0, 0, y, x));
-        const auto b = _mm_sub_ps(_mm_add_ps(_mm_unpackhi_ps(metrics, metrics), other), _mm_setr_ps(0, 0, x, y));
-        history[t] = _mm_movemask_ps(_mm_cmplt_ps(b, a));
-        metrics = _mm_min_ps(a, b);
-        const auto invalid = _mm_cmpge_ps(metrics, _mm_set1_ps(VINF_F));
-        if (_mm_movemask_ps(invalid))
-            metrics = _mm_blendv_ps(metrics, inf, invalid);
-    }
-    const float d0 = _mm_cvtss_f32(metrics);
-#else
-    float d0 = 0, d1 = unreachable, d2 = unreachable, d3 = unreachable;
-    for (size_t t = 0; t < steps; ++t)
-    {
-        const float x = llr[2 * t], y = llr[2 * t + 1];
-        const float sum = x + y;
-
-        const float a0 = d0 - sum, b0 = d2 + sum;
-        const float a1 = d0 + sum, b1 = d2 - sum;
-#if defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
-        const float a2 = (d1 + x) - y, b2 = (d3 + y) - x;
-        const float a3 = (d1 + y) - x, b3 = (d3 + x) - y;
-#else
-        const float diff = x - y;
-        const float a2 = d1 + diff, b2 = d3 - diff;
-        const float a3 = d1 - diff, b3 = d3 + diff;
-#endif
-        history[t] = (b0 < a0) | ((b1 < a1) << 1) | ((b2 < a2) << 2) | ((b3 < a3) << 3);
-        d0 = std::min(a0, b0);
-        d1 = std::min(a1, b1);
-        d2 = std::min(a2, b2);
-        d3 = std::min(a3, b3);
-
-        if (std::max(std::max(d0, d1), std::max(d2, d3)) >= VINF_F)
+        const auto branch = _mm256_setr_ps(-sum, sum, x, y, -sum, sum, x, y);
+        const auto other = _mm256_permute_ps(branch, _MM_SHUFFLE(2, 3, 0, 1));
+        const auto correction = _mm256_setr_ps(0, 0, y, x, 0, 0, y, x);
+        const auto swapped = _mm256_permute_ps(correction, _MM_SHUFFLE(2, 3, 0, 1));
+        auto advance = [&](__m256 &metrics)
         {
-            if (d0 >= VINF_F)
-                d0 = unreachable;
-            if (d1 >= VINF_F)
-                d1 = unreachable;
-            if (d2 >= VINF_F)
-                d2 = unreachable;
-            if (d3 >= VINF_F)
-                d3 = unreachable;
+            const auto a = _mm256_sub_ps(_mm256_add_ps(_mm256_unpacklo_ps(metrics, metrics), branch), correction);
+            const auto b = _mm256_sub_ps(_mm256_add_ps(_mm256_unpackhi_ps(metrics, metrics), other), swapped);
+            metrics = _mm256_min_ps(a, b);
+            const auto invalid = _mm256_cmp_ps(metrics, _mm256_set1_ps(VINF_F), _CMP_GE_OQ);
+            if (_mm256_movemask_ps(invalid))
+                metrics = _mm256_blendv_ps(metrics, inf, invalid);
+            return _mm256_movemask_ps(_mm256_cmp_ps(b, a, _CMP_LT_OQ));
+        };
+        history[t] = advance(paths01) | (advance(paths23) << 8);
+    }
+
+    alignas(32) float costs[num_states * num_states];
+    _mm256_store_ps(costs, paths01);
+    _mm256_store_ps(costs + 8, paths23);
+    for (unsigned start = 0; start < num_states; ++start)
+    {
+        const float closed = costs[start * num_states + start];
+        if (closed < best_metric)
+        {
+            best_metric = closed;
+            state = start;
+        }
+    }
+    const unsigned shift = state * num_states;
+    const auto &best_history = history;
+#else
+    constexpr unsigned shift = 0;
+    thread_local std::vector<uint8_t> history, best_history;
+    history.resize(steps);
+    best_history.resize(steps);
+    // Exact tail-biting ML search. Only paths returning to their start compete.
+    for (unsigned start = 0; start < num_states; ++start)
+    {
+        alignas(16) float costs[num_states] = { unreachable, unreachable, unreachable, unreachable };
+        costs[start] = 0;
+        auto &[d0, d1, d2, d3] = costs;
+        for (size_t t = 0; t < steps; ++t)
+        {
+            const float x = llr[2 * t], y = llr[2 * t + 1];
+            const float sum = x + y;
+
+            const float a0 = d0 - sum, b0 = d2 + sum;
+            const float a1 = d0 + sum, b1 = d2 - sum;
+#if defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
+            const float a2 = (d1 + x) - y, b2 = (d3 + y) - x;
+            const float a3 = (d1 + y) - x, b3 = (d3 + x) - y;
+#else
+            const float diff = x - y;
+            const float a2 = d1 + diff, b2 = d3 - diff;
+            const float a3 = d1 - diff, b3 = d3 + diff;
+#endif
+            history[t] = (b0 < a0) | ((b1 < a1) << 1) | ((b2 < a2) << 2) | ((b3 < a3) << 3);
+            d0 = std::min(a0, b0);
+            d1 = std::min(a1, b1);
+            d2 = std::min(a2, b2);
+            d3 = std::min(a3, b3);
+
+            if (std::max(std::max(d0, d1), std::max(d2, d3)) >= VINF_F)
+            {
+                if (d0 >= VINF_F)
+                    d0 = unreachable;
+                if (d1 >= VINF_F)
+                    d1 = unreachable;
+                if (d2 >= VINF_F)
+                    d2 = unreachable;
+                if (d3 >= VINF_F)
+                    d3 = unreachable;
+            }
+        }
+        if (costs[start] < best_metric)
+        {
+            best_metric = costs[start];
+            state = start;
+            best_history.swap(history);
         }
     }
 #endif
-    if (d0 >= VINF_F)
+    if (best_metric >= VINF_F)
         return {};
 
-    unsigned state = 0;
     std::vector<uint8_t> decoded_bytes((steps + 7) / 8, 0);
     for (size_t t = steps; t-- > 0;)
     {
         decoded_bytes[t / 8] |= (state & 1U) << (7 - t % 8);
-        const unsigned high = (history[t] >> state) & 1U;
+        const unsigned high = (best_history[t] >> (shift + state)) & 1U;
         state = (state >> 1) | (high << 1);
     }
     return decoded_bytes;
@@ -224,6 +269,19 @@ std::vector<float> depuncture(const std::vector<float> &llr, const PunctConfig &
         for (size_t k = 0; i < llr.size(); ++k)
             if (cfg.mask[k])
                 out[j + k] = llr[i++];
+        // Mask 110110 keeps 2, 3 or 4 bits for 1, 2 or 3 trellis steps.
+        // Never extend a partial period past the tail-biting boundary.
+        switch (llr.size() % 4)
+        {
+        case 1:
+            return {};
+        case 2:
+            out.resize(j + 2);
+            break;
+        case 3:
+            out.resize(j + 4);
+            break;
+        }
         return out;
     }
     size_t in_idx = 0;
